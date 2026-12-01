@@ -1020,6 +1020,11 @@ a {
   border-radius: 6px;
 }
 
+.billing-filter {
+  max-width: 240px;
+  margin-bottom: 16px;
+}
+
 .clients-page .table th {
   background: #f8fafc;
   color: #667085;

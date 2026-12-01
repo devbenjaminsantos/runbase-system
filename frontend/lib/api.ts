@@ -18,10 +18,16 @@ export type LogoutResult =
 export class ApiError extends Error {
   constructor(
     message: string,
-    public readonly status: number
+    public readonly status: number,
+    public readonly fieldErrors: Record<string, string[]> = {},
+    public readonly detail?: string
   ) {
     super(message);
   }
+}
+
+export function getApiErrorDetails(error: ApiError): string | undefined {
+  return Object.values(error.fieldErrors).flat().join(" ") || error.detail;
 }
 
 export class SessionChangedError extends Error {
@@ -34,7 +40,7 @@ export async function getInitialSetupStatus(): Promise<InitialSetupStatus> {
   const response = await fetch(`${apiBaseUrl}/api/auth/setup`);
 
   if (!response.ok) {
-    throw new ApiError("Initial setup status failed", response.status);
+    throw await readApiError(response, "Initial setup status failed");
   }
 
   return response.json() as Promise<InitialSetupStatus>;
@@ -52,7 +58,7 @@ export async function createInitialAccount(
   });
 
   if (!response.ok) {
-    throw new ApiError("Initial account setup failed", response.status);
+    throw await readApiError(response, "Initial account setup failed");
   }
 
   return response.json() as Promise<AuthTokenResponse>;
@@ -68,7 +74,7 @@ export async function login(email: string, password: string): Promise<AuthTokenR
   });
 
   if (!response.ok) {
-    throw new ApiError("Login failed", response.status);
+    throw await readApiError(response, "Login failed");
   }
 
   return response.json() as Promise<AuthTokenResponse>;
@@ -119,7 +125,9 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   }
 
   if (!response.ok) {
-    throw new ApiError("Request failed", response.status);
+    const error = await readApiError(response, "Request failed");
+    requireCurrentSession(sessionId);
+    throw error;
   }
 
   if (response.status === 204) {
@@ -129,6 +137,23 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   const body = await response.json() as T;
   requireCurrentSession(sessionId);
   return body;
+}
+
+async function readApiError(response: Response, message: string): Promise<ApiError> {
+  let problem: { errors?: Record<string, unknown>; detail?: unknown } | null = null;
+  if (response.headers.get("content-type")?.includes("json")) {
+    problem = await response.json().catch(() => null);
+  }
+
+  const fieldErrors = Object.fromEntries(Object.entries(problem?.errors ?? {}).flatMap(([field, values]): Array<[string, string[]]> => {
+    if (!Array.isArray(values)) {
+      return [];
+    }
+    const messages = values.filter((value): value is string => typeof value === "string");
+    return messages.length ? [[field.toLowerCase(), messages]] : [];
+  }));
+  const detail = typeof problem?.detail === "string" ? problem.detail : undefined;
+  return new ApiError(message, response.status, fieldErrors, detail);
 }
 
 export async function getCurrentProfile(): Promise<UserProfile> {

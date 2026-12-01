@@ -15,6 +15,7 @@ let supportClientName = "Playwright Support Client";
 
 test.describe.serial("authentication and role access", () => {
   test.beforeAll(async () => {
+    supportClientName = `Playwright Support Client ${Date.now()}`;
     viewerCredentials = {
       email: `viewer-${Date.now()}@runbase.local`,
       password: "Viewer123!"
@@ -84,13 +85,34 @@ test.describe.serial("authentication and role access", () => {
     });
     expect(createSupportResponse.ok()).toBeTruthy();
 
+    const adminHeaders = { authorization: `Bearer ${adminSession.accessToken}` };
+    const catalogResponse = await page.request.get(`${apiUrl}/api/orders/catalog`, { headers: adminHeaders });
+    expect(catalogResponse.ok()).toBeTruthy();
+    const catalog = await catalogResponse.json() as Array<{ id: string; stage: string }>;
+    let plusPlan = catalog.find((plan) => plan.stage === "Plus");
+    if (!plusPlan) {
+      const createPlanResponse = await page.request.post(`${apiUrl}/api/plans`, {
+        data: {
+          name: "Playwright Plus",
+          stage: "Plus",
+          price: 49.9,
+          billingCycle: "Monthly",
+          isActive: true,
+          nextBillingAt: "2030-01-15"
+        },
+        headers: adminHeaders
+      });
+      expect(createPlanResponse.ok()).toBeTruthy();
+      plusPlan = await createPlanResponse.json() as { id: string; stage: string };
+    }
+
     const createClientResponse = await page.request.post(`${apiUrl}/api/clients`, {
       data: {
         name: supportClientName,
         email: `support-client-${Date.now()}@runbase.local`,
         status: "Active",
-        planStage: "Free",
-        nextBillingAt: null,
+        planStage: "Plus",
+        nextBillingAt: "2020-01-01",
         dataSource: "Manual"
       },
       headers: {
@@ -102,7 +124,7 @@ test.describe.serial("authentication and role access", () => {
     const createOrderResponse = await page.request.post(`${apiUrl}/api/orders`, {
       data: {
         clientId: supportClient.id,
-        planStage: "Plus",
+        planId: plusPlan.id,
         status: "Pending",
         finalAmount: 49.9
       },
@@ -125,6 +147,16 @@ test.describe.serial("authentication and role access", () => {
     await expect(navigation.getByRole("link", { name: "Orders", exact: true })).toBeVisible();
   });
 
+  test("recovers the sign-in form after setup status is unavailable", async ({ page }) => {
+    await page.route(`${apiUrl}/api/auth/setup`, (route) => route.fulfill({ status: 503 }));
+    await page.goto("/login");
+
+    await expect(page.getByText("Unable to reach the authentication service.")).toBeVisible();
+    await page.unroute(`${apiUrl}/api/auth/setup`);
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
+  });
+
   test("shows dashboard unavailability instead of zero metrics", async ({ page }) => {
     await page.route(`${apiUrl}/api/dashboard`, async (route) => {
       await route.fulfill({
@@ -134,7 +166,8 @@ test.describe.serial("authentication and role access", () => {
       });
     });
 
-    await loginThroughUi(page, adminCredentials);
+    await setSession(page, adminSession);
+    await page.goto("/dashboard");
 
     await expect(page.getByText("Unable to load operational data.")).toBeVisible();
     await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
@@ -143,7 +176,7 @@ test.describe.serial("authentication and role access", () => {
   });
 
   test("edits a client without requiring the protected email", async ({ page }) => {
-    await loginThroughUi(page, adminCredentials);
+    await setSession(page, adminSession);
     await page.goto("/clients");
 
     const clientRow = page.getByRole("row").filter({ hasText: supportClientName });
@@ -169,6 +202,7 @@ test.describe.serial("authentication and role access", () => {
     await loginThroughUi(page, viewerCredentials);
     await expect(page).toHaveURL(/\/dashboard$/);
     await expect(page.getByRole("link", { name: "Users" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Recent orders" })).toHaveCount(0);
 
     await page.goto("/users");
 
@@ -178,7 +212,15 @@ test.describe.serial("authentication and role access", () => {
 
   test("lets Support read orders and update status without commercial actions", async ({ page }) => {
     await loginThroughUi(page, supportCredentials);
-    await page.goto("/orders");
+    await page.getByRole("link", { name: /Overdue billing/ }).click();
+    await expect(page).toHaveURL(/\/clients\?billing=overdue$/);
+    await expect(page.getByRole("row").filter({ hasText: supportClientName })).toBeVisible();
+    await expect(page.getByRole("combobox", { name: "Billing" })).toHaveValue("overdue");
+    await expect(page.getByRole("button", { name: "New client" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /Edit client/ })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /Delete client/ })).toHaveCount(0);
+
+    await page.goto("/orders?status=open");
 
     await expect(page.getByRole("heading", { name: "Orders" })).toBeVisible();
     await expect(page.getByText(supportClientName)).toBeVisible();

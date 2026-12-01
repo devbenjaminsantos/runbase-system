@@ -3,8 +3,8 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { Edit2, Plus, Power, RefreshCcw, Search, Trash2, X } from "lucide-react";
 import { ProtectedPage } from "../../components/ProtectedPage";
-import { ApiError, apiFetch } from "../../lib/api";
-import { formatCurrency, formatDate } from "../../lib/format";
+import { ApiError, apiFetch, getApiErrorDetails } from "../../lib/api";
+import { formatBillingDate, formatCurrency } from "../../lib/format";
 
 type PlanStage = "Trial" | "Free" | "Plus" | "Premium";
 type BillingCycle = "None" | "Monthly" | "Yearly";
@@ -103,7 +103,7 @@ function PlansTable() {
       price: String(plan.price),
       billingCycle: plan.billingCycle,
       isActive: plan.isActive,
-      nextBillingAt: toDateInputValue(plan.nextBillingAt)
+      nextBillingAt: plan.nextBillingAt?.slice(0, 10) ?? ""
     });
     setMessage(null);
     setIsFormOpen(true);
@@ -139,7 +139,7 @@ function PlansTable() {
         price: Number(form.price),
         billingCycle: form.billingCycle,
         isActive: form.isActive,
-        nextBillingAt: toApiDate(form.nextBillingAt)
+        nextBillingAt: form.nextBillingAt || null
       };
 
       if (editingPlan) {
@@ -202,11 +202,16 @@ function PlansTable() {
   const paidStage = isPaidStage(form.stage);
 
   if (state === "loading") {
-    return <div className="state">Loading</div>;
+    return <div className="state" role="status">Loading plans</div>;
   }
 
   if (state === "error") {
-    return <div className="state state-error">Unable to load plans</div>;
+    return (
+      <div className="state state-error" role="alert">
+        <p>Unable to load plans.</p>
+        <button className="button button-secondary" onClick={() => void loadPlans()} type="button">Try again</button>
+      </div>
+    );
   }
 
   return (
@@ -251,7 +256,7 @@ function PlansTable() {
         ))}
       </div>
 
-      {message ? <div className="alert alert-error">{message}</div> : null}
+      {message ? <div className="alert alert-error" role="alert">{message}</div> : null}
 
       <div className={`plans-workspace ${isFormOpen ? "plans-workspace-panel-open" : ""}`}>
         <section className="data-table-panel" aria-label="Plan catalog">
@@ -336,12 +341,12 @@ function PlansTable() {
                 </div>
                 <div className="field">
                   <label htmlFor="plan-price">Price</label>
-                  <input className="input" id="plan-price" min={0} onChange={(event) => setForm({ ...form, price: event.target.value })} required step="0.01" type="number" value={form.price} />
+                  <input className="input" id="plan-price" min={paidStage ? 0.01 : 0} onChange={(event) => setForm({ ...form, price: event.target.value })} required step="0.01" type="number" value={form.price} />
                 </div>
                 <div className="field">
                   <label htmlFor="plan-cycle">Billing cycle</label>
                   <select className="input" id="plan-cycle" onChange={(event) => setForm({ ...form, billingCycle: event.target.value as BillingCycle })} value={form.billingCycle}>
-                    <option value="None">None</option>
+                    {paidStage ? null : <option value="None">None</option>}
                     <option value="Monthly">Monthly</option>
                     <option value="Yearly">Yearly</option>
                   </select>
@@ -372,23 +377,20 @@ function PlanBillingDate({ value }: { value: string | null }) {
     return <span className="billing-date billing-date-empty">Not scheduled</span>;
   }
 
-  return <span className="billing-date">{formatDate(value)}</span>;
+  return <span className="billing-date">{formatBillingDate(value)}</span>;
 }
 
 function isPaidStage(stage: PlanStage): boolean {
   return stage === "Plus" || stage === "Premium";
 }
 
-function toApiDate(value: string): string | null {
-  return value ? `${value}T00:00:00Z` : null;
-}
-
-function toDateInputValue(value: string | null): string {
-  return value ? value.slice(0, 10) : "";
-}
-
 function getPlanErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
+    const details = getApiErrorDetails(error);
+    if (details) {
+      return details;
+    }
+
     if (error.status === 409) {
       return "A plan already exists for this stage.";
     }

@@ -1,10 +1,12 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { FormEvent, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Edit2, Plus, RefreshCcw, Search, ShieldCheck, Trash2, X } from "lucide-react";
 import { ProtectedPage } from "../../components/ProtectedPage";
-import { ApiError, apiFetch } from "../../lib/api";
-import { formatDate } from "../../lib/format";
+import { ApiError, apiFetch, getApiErrorDetails } from "../../lib/api";
+import { formatBillingDate, getBillingDateState } from "../../lib/format";
+import { clientViewRoles, replaceUrlFilter } from "../../lib/navigation";
 
 type ClientStatus = "Active" | "Inactive" | "Suspended";
 type PlanStage = "Trial" | "Free" | "Plus" | "Premium";
@@ -37,29 +39,51 @@ const emptyForm: ClientForm = {
   dataSource: "Manual",
   nextBillingAt: ""
 };
+const emptyClients: ClientRow[] = [];
+const clientStatuses = ["All", "Active", "Inactive", "Suspended"] as const;
 
 export default function ClientsPage() {
   return (
-    <ProtectedPage roles={["Admin", "Manager"]} subtitle="Accounts and subscriptions" title="Clients">
-      {() => <ClientsTable />}
+    <ProtectedPage roles={clientViewRoles} subtitle="Accounts and subscriptions" title="Clients">
+      {(user) => (
+        <Suspense fallback={<div className="state" role="status">Loading clients</div>}>
+          <ClientsTable canManageClients={user.role === "Admin" || user.role === "Manager"} />
+        </Suspense>
+      )}
     </ProtectedPage>
   );
 }
 
-function ClientsTable() {
-  const [clients, setClients] = useState<ClientRow[]>([]);
+function ClientsTable({ canManageClients }: { canManageClients: boolean }) {
+  const searchParams = useSearchParams();
+  const [loadedClients, setClients] = useState<ClientRow[] | null>(null);
+  const clients = loadedClients ?? emptyClients;
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
   const [query, setQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"All" | ClientStatus>("All");
+  const statusFilter = clientStatuses.find((status) => status.toLowerCase() === searchParams.get("status")) ?? "All";
+  const billingFilter = searchParams.get("billing");
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<ClientRow | null>(null);
   const [form, setForm] = useState<ClientForm>(emptyForm);
   const [message, setMessage] = useState<string | null>(null);
+  const [formMessage, setFormMessage] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [deletingClientId, setDeletingClientId] = useState<string | null>(null);
+  const firstField = useRef<HTMLInputElement>(null);
+  const formTrigger = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     void loadClients();
   }, []);
+
+  useEffect(() => {
+    if (isFormOpen) {
+      firstField.current?.focus();
+    } else if (!isSaving) {
+      formTrigger.current?.focus();
+      formTrigger.current = null;
+    }
+  }, [isFormOpen, isSaving]);
 
   const filteredClients = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
@@ -71,9 +95,13 @@ function ClientsTable() {
         .includes(normalizedQuery);
       const matchesStatus = statusFilter === "All" || client.status === statusFilter;
 
-      return matchesQuery && matchesStatus;
+      const matchesBilling = billingFilter !== "overdue" && billingFilter !== "upcoming" ||
+        (client.status === "Active" && (client.planStage === "Plus" || client.planStage === "Premium") &&
+          getBillingDateState(client.nextBillingAt) === billingFilter);
+
+      return matchesQuery && matchesStatus && matchesBilling;
     });
-  }, [clients, query, statusFilter]);
+  }, [billingFilter, clients, query, statusFilter]);
 
   async function loadClients() {
     setState("loading");
@@ -87,14 +115,16 @@ function ClientsTable() {
     }
   }
 
-  function openCreateForm() {
+  function openCreateForm(trigger: HTMLButtonElement) {
+    formTrigger.current = trigger;
     setEditingClient(null);
     setForm(emptyForm);
-    setMessage(null);
+    setFormMessage(null);
     setIsFormOpen(true);
   }
 
-  function openEditForm(client: ClientRow) {
+  function openEditForm(client: ClientRow, trigger: HTMLButtonElement) {
+    formTrigger.current = trigger;
     setEditingClient(client);
     setForm({
       name: client.name,
@@ -102,9 +132,9 @@ function ClientsTable() {
       status: client.status,
       planStage: client.planStage,
       dataSource: client.dataSource,
-      nextBillingAt: toDateInputValue(client.nextBillingAt)
+      nextBillingAt: client.nextBillingAt?.slice(0, 10) ?? ""
     });
-    setMessage(null);
+    setFormMessage(null);
     setIsFormOpen(true);
   }
 
@@ -112,13 +142,16 @@ function ClientsTable() {
     setIsFormOpen(false);
     setEditingClient(null);
     setForm(emptyForm);
-    setMessage(null);
+    setFormMessage(null);
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!canManageClients || isSaving) {
+      return;
+    }
     setIsSaving(true);
-    setMessage(null);
+    setFormMessage(null);
 
     try {
       const payload = {
@@ -126,62 +159,58 @@ function ClientsTable() {
         status: form.status,
         planStage: form.planStage,
         dataSource: form.dataSource,
-        nextBillingAt: toApiDate(form.nextBillingAt)
+        nextBillingAt: form.nextBillingAt || null
       };
-
-      if (editingClient) {
-        await apiFetch<ClientRow>(`/api/clients/${editingClient.id}`, {
-          method: "PUT",
-          headers: {
-            "content-type": "application/json"
-          },
-          body: JSON.stringify(payload)
-        });
-      } else {
-        await apiFetch<ClientRow>("/api/clients", {
-          method: "POST",
-          headers: {
-            "content-type": "application/json"
-          },
-          body: JSON.stringify({
-            ...payload,
-            email: form.email,
-            dataSource: form.dataSource === "Manual" ? undefined : form.dataSource
-          })
-        });
-      }
-
-      await loadClients();
+      const saved = await apiFetch<ClientRow>(editingClient ? `/api/clients/${editingClient.id}` : "/api/clients", {
+        method: editingClient ? "PUT" : "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(editingClient ? payload : { ...payload, email: form.email })
+      });
+      setClients((current) => [...(current ?? []).filter((client) => client.id !== saved.id), saved]
+        .sort((first, second) => first.name.localeCompare(second.name)));
       closeForm();
     } catch (error) {
-      setMessage(getClientErrorMessage(error));
+      setFormMessage(getClientErrorMessage(error));
     } finally {
       setIsSaving(false);
     }
   }
 
   async function handleDelete(client: ClientRow) {
+    if (!canManageClients || deletingClientId || !window.confirm(`Delete "${client.name}"?`)) {
+      return;
+    }
     setMessage(null);
+    setDeletingClientId(client.id);
 
     try {
       await apiFetch<void>(`/api/clients/${client.id}`, {
         method: "DELETE"
       });
-      await loadClients();
+      setClients((current) => current?.filter((item) => item.id !== client.id) ?? null);
     } catch (error) {
-      setMessage(getClientErrorMessage(error));
+      setMessage(getClientErrorMessage(error, true));
+    } finally {
+      setDeletingClientId(null);
     }
   }
 
   const requiresBillingDate = form.planStage === "Plus" || form.planStage === "Premium";
 
-  if (state === "loading") {
-    return <div className="state">Loading</div>;
+  if (!loadedClients && state === "loading") {
+    return <div className="state" role="status">Loading clients</div>;
   }
 
-  if (state === "error") {
-    return <div className="state state-error">Unable to load clients</div>;
+  if (!loadedClients && state === "error") {
+    return (
+      <div className="state state-error" role="alert">
+        <p>Unable to load clients.</p>
+        <button className="button button-secondary" onClick={() => void loadClients()} type="button">Try again</button>
+      </div>
+    );
   }
+
+  const isBusy = isSaving || Boolean(deletingClientId) || state === "loading";
 
   return (
     <div className="clients-page">
@@ -201,23 +230,25 @@ function ClientsTable() {
               value={query}
             />
           </label>
-          <button aria-label="Refresh clients" className="icon-button" onClick={() => void loadClients()} title="Refresh clients" type="button">
+          <button aria-label="Refresh clients" className="icon-button" disabled={isBusy} onClick={() => void loadClients()} title="Refresh clients" type="button">
             <RefreshCcw aria-hidden size={16} />
           </button>
-          <button className="button" onClick={openCreateForm} type="button">
-            <Plus aria-hidden size={16} />
-            <span>New client</span>
-          </button>
+          {canManageClients ? (
+            <button className="button" disabled={isBusy} onClick={(event) => openCreateForm(event.currentTarget)} type="button">
+              <Plus aria-hidden size={16} />
+              <span>New client</span>
+            </button>
+          ) : null}
         </div>
       </div>
 
       <div className="segmented-control" aria-label="Filter clients by status">
-        {(["All", "Active", "Inactive", "Suspended"] as const).map((status) => (
+        {clientStatuses.map((status) => (
           <button
             aria-pressed={statusFilter === status}
             className={statusFilter === status ? "segmented-control-active" : ""}
             key={status}
-            onClick={() => setStatusFilter(status)}
+            onClick={() => replaceUrlFilter("status", status === "All" ? null : status.toLowerCase())}
             type="button"
           >
             {status}
@@ -225,7 +256,16 @@ function ClientsTable() {
         ))}
       </div>
 
-      {message ? <div className="alert alert-error">{message}</div> : null}
+      <label className="field billing-filter">
+        <span>Billing</span>
+        <select className="input" onChange={(event) => replaceUrlFilter("billing", event.target.value || null)} value={billingFilter === "overdue" || billingFilter === "upcoming" ? billingFilter : ""}>
+          <option value="">Any billing date</option>
+          <option value="overdue">Overdue billing</option>
+          <option value="upcoming">Upcoming billing</option>
+        </select>
+      </label>
+      {state === "error" ? <div className="alert alert-error" role="alert">Unable to refresh clients. The list shows the last loaded data.</div> : null}
+      {message ? <div className="alert alert-error" role="alert">{message}</div> : null}
 
       <div className={`clients-workspace ${isFormOpen ? "clients-workspace-panel-open" : ""}`}>
         <section className="data-table-panel" aria-label="Client records">
@@ -244,7 +284,7 @@ function ClientsTable() {
                     <th>Plan</th>
                     <th>Source</th>
                     <th>Next billing</th>
-                    <th>Actions</th>
+                    {canManageClients ? <th>Actions</th> : null}
                   </tr>
                 </thead>
                 <tbody>
@@ -261,16 +301,16 @@ function ClientsTable() {
                       <td><span className={`plan-badge plan-badge-${client.planStage.toLowerCase()}`}>{client.planStage}</span></td>
                       <td><span className="source-label">{client.dataSource}</span></td>
                       <td><BillingDate value={client.nextBillingAt} /></td>
-                      <td>
+                      {canManageClients ? <td>
                         <div className="row-actions">
-                          <button className="icon-button" onClick={() => openEditForm(client)} title="Edit client" type="button">
+                          <button aria-label={`Edit client ${client.name}`} className="icon-button" disabled={isBusy} onClick={(event) => openEditForm(client, event.currentTarget)} title="Edit client" type="button">
                             <Edit2 aria-hidden size={16} />
                           </button>
-                          <button className="icon-button danger-button" onClick={() => void handleDelete(client)} title="Delete client" type="button">
+                          <button aria-label={`Delete client ${client.name}`} className="icon-button danger-button" disabled={isBusy} onClick={() => void handleDelete(client)} title="Delete client" type="button">
                             <Trash2 aria-hidden size={16} />
                           </button>
                         </div>
-                      </td>
+                      </td> : null}
                     </tr>
                   ))}
                 </tbody>
@@ -279,7 +319,7 @@ function ClientsTable() {
           )}
         </section>
 
-        {isFormOpen ? (
+        {canManageClients && isFormOpen ? (
           <aside className="detail-panel client-detail-panel" aria-labelledby="client-panel-title">
             <form onSubmit={handleSubmit}>
               <div className="detail-panel-header">
@@ -287,7 +327,7 @@ function ClientsTable() {
                   <span className="dashboard-kicker">Client record</span>
                   <h2 id="client-panel-title">{editingClient ? "Edit client" : "New client"}</h2>
                 </div>
-                <button aria-label="Close client panel" className="icon-button" onClick={closeForm} title="Close" type="button">
+                <button aria-label="Close client panel" className="icon-button" disabled={isSaving} onClick={closeForm} title="Close" type="button">
                   <X aria-hidden size={16} />
                 </button>
               </div>
@@ -300,7 +340,7 @@ function ClientsTable() {
               <div className="detail-panel-fields">
                 <div className="field">
                   <label htmlFor="client-name">Name</label>
-                  <input className="input" id="client-name" minLength={2} onChange={(event) => setForm({ ...form, name: event.target.value })} required value={form.name} />
+                  <input className="input" id="client-name" maxLength={120} minLength={2} onChange={(event) => setForm({ ...form, name: event.target.value })} ref={firstField} required value={form.name} />
                 </div>
                 {!editingClient ? (
                   <div className="field">
@@ -331,9 +371,10 @@ function ClientsTable() {
                   <input className="input" id="client-billing" onChange={(event) => setForm({ ...form, nextBillingAt: event.target.value })} required={requiresBillingDate} type="date" value={form.nextBillingAt} />
                 </div>
               </div>
+              {formMessage ? <div className="alert alert-error" role="alert">{formMessage}</div> : null}
               <div className="detail-panel-actions">
-                <button className="button button-secondary" onClick={closeForm} type="button">Cancel</button>
-                <button className="button" disabled={isSaving} type="submit">{isSaving ? "Saving" : "Save client"}</button>
+                <button className="button button-secondary" disabled={isSaving} onClick={closeForm} type="button">Cancel</button>
+                <button className="button" disabled={isBusy} type="submit">{isSaving ? "Saving" : "Save client"}</button>
               </div>
             </form>
           </aside>
@@ -348,34 +389,27 @@ function BillingDate({ value }: { value: string | null }) {
     return <span className="billing-date billing-date-empty">Not scheduled</span>;
   }
 
-  const timestamp = Date.parse(value);
-  const now = new Date();
-  now.setHours(0, 0, 0, 0);
-  const dueSoon = timestamp >= now.getTime() && timestamp <= now.getTime() + (7 * 24 * 60 * 60 * 1000);
-
-  return <span className={`billing-date ${timestamp < now.getTime() ? "billing-date-overdue" : dueSoon ? "billing-date-soon" : ""}`}>{formatDate(value)}</span>;
+  const state = getBillingDateState(value);
+  return <span className={`billing-date ${state === "overdue" ? "billing-date-overdue" : state === "upcoming" ? "billing-date-soon" : ""}`}>{formatBillingDate(value)}</span>;
 }
 
 function getInitials(name: string): string {
   return name.split(" ").filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
 }
 
-function toApiDate(value: string): string | null {
-  return value ? `${value}T00:00:00Z` : null;
-}
-
-function toDateInputValue(value: string | null): string {
-  return value ? value.slice(0, 10) : "";
-}
-
-function getClientErrorMessage(error: unknown): string {
+function getClientErrorMessage(error: unknown, deleting = false): string {
   if (error instanceof ApiError) {
+    const details = getApiErrorDetails(error);
+    if (details) {
+      return details;
+    }
+
     if (error.status === 409) {
-      return "Email already exists.";
+      return deleting ? "This client has order history. Update the client status to Inactive instead." : "Email already exists.";
     }
 
     if (error.status === 400) {
-      return "Plus and Premium clients require a next billing date.";
+      return "Check the client details and try again.";
     }
 
     if (error.status === 403) {
@@ -383,5 +417,5 @@ function getClientErrorMessage(error: unknown): string {
     }
   }
 
-  return "Unable to save client.";
+  return deleting ? "Unable to delete client." : "Unable to save client.";
 }

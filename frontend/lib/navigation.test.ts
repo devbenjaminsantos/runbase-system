@@ -7,7 +7,7 @@ const allRoles: UserRole[] = ["Admin", "Manager", "Support", "Viewer"];
 const expectedAccess: Record<string, UserRole[]> = {
   "/dashboard": ["Admin", "Manager", "Support", "Viewer"],
   "/users": ["Admin"],
-  "/clients": ["Admin", "Manager"],
+  "/clients": ["Admin", "Manager", "Support"],
   "/plans": ["Admin", "Manager"],
   "/orders": ["Admin", "Manager", "Support"],
   "/settings": ["Admin", "Manager", "Support", "Viewer"]

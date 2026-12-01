@@ -67,10 +67,10 @@ export function ProtectedPage({
           return;
         }
         const currentSession = readSession();
-        if (!currentSession || (error instanceof ApiError && error.status === 401)) {
-          router.replace("/login");
-        } else if (currentSession.sessionId !== session.sessionId) {
+        if (currentSession && currentSession.sessionId !== session.sessionId) {
           retryProfile();
+        } else if (!currentSession || (error instanceof ApiError && error.status === 401)) {
+          router.replace("/login");
         } else {
           setStatus("error");
         }

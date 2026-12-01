@@ -3,7 +3,7 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { Edit2, Plus, RefreshCcw, Search, ShieldCheck, Trash2, X } from "lucide-react";
 import { ProtectedPage } from "../../components/ProtectedPage";
-import { ApiError, apiFetch } from "../../lib/api";
+import { ApiError, apiFetch, getApiErrorDetails } from "../../lib/api";
 
 type UserRow = {
   id: string;
@@ -160,11 +160,16 @@ function UsersTable() {
   }
 
   if (state === "loading") {
-    return <div className="state">Loading</div>;
+    return <div className="state" role="status">Loading users</div>;
   }
 
   if (state === "error") {
-    return <div className="state state-error">Unable to load users</div>;
+    return (
+      <div className="state state-error" role="alert">
+        <p>Unable to load users.</p>
+        <button className="button button-secondary" onClick={() => void loadUsers()} type="button">Try again</button>
+      </div>
+    );
   }
 
   const activeUsers = users.filter((user) => user.status === "Active").length;
@@ -206,7 +211,7 @@ function UsersTable() {
         ))}
       </div>
 
-      {message ? <div className="alert alert-error">{message}</div> : null}
+      {message ? <div className="alert alert-error" role="alert">{message}</div> : null}
 
       <div className={`users-workspace ${isFormOpen ? "users-workspace-panel-open" : ""}`}>
         <section className="data-table-panel" aria-label="User access records">
@@ -334,6 +339,11 @@ function maskEmail(email: string): string {
 
 function getUserErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
+    const details = getApiErrorDetails(error);
+    if (details) {
+      return details;
+    }
+
     if (error.status === 409) {
       return "Email already exists.";
     }

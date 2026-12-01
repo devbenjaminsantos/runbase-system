@@ -14,7 +14,7 @@ import {
 import { ProtectedPage } from "../../components/ProtectedPage";
 import { apiFetch } from "../../lib/api";
 import { formatCurrency, formatDate } from "../../lib/format";
-import { canAccess, navItems } from "../../lib/navigation";
+import { canAccessPage } from "../../lib/navigation";
 import type { UserProfile } from "../../lib/types";
 
 type PlanStage = "Trial" | "Free" | "Plus" | "Premium";
@@ -77,12 +77,12 @@ function DashboardContent({ user }: { user: UserProfile }) {
   }
 
   if (state === "loading" || (state === "ready" && !data)) {
-    return <div className="state">Loading operational data</div>;
+    return <div className="state" role="status">Loading operational data</div>;
   }
 
   if (state === "error" || !data) {
     return (
-      <div className="state state-error">
+      <div className="state state-error" role="alert">
         <span>Unable to load operational data.</span>
         <button className="button button-secondary" onClick={() => void loadDashboard()} type="button">Try again</button>
       </div>
@@ -90,8 +90,8 @@ function DashboardContent({ user }: { user: UserProfile }) {
   }
 
   const largestPlanCount = Math.max(...data.planDistribution.map((item) => item.count), 1);
-  const canViewClients = canAccess(user.role, navItems[2]);
-  const canViewOrders = canAccess(user.role, navItems[4]);
+  const canViewClients = canAccessPage(user.role, "/clients");
+  const canViewOrders = canAccessPage(user.role, "/orders");
 
   return (
     <div className="dashboard-layout">
@@ -101,7 +101,7 @@ function DashboardContent({ user }: { user: UserProfile }) {
             <span className="dashboard-kicker">Live workspace</span>
             <h2 id="operations-snapshot">Operations snapshot</h2>
           </div>
-          <button className="button button-secondary dashboard-refresh" onClick={() => void loadDashboard()} type="button">
+          <button aria-label="Refresh dashboard" className="button button-secondary dashboard-refresh" onClick={() => void loadDashboard()} type="button">
             <Activity aria-hidden size={16} />
             <span>Refresh</span>
           </button>
@@ -127,28 +127,28 @@ function DashboardContent({ user }: { user: UserProfile }) {
             <AttentionItem
               count={data.overdueBillingCount}
               description="Active subscriptions with a past billing date"
-              href={canViewClients ? "/clients" : undefined}
+              href={canViewClients ? "/clients?billing=overdue" : undefined}
               label="Overdue billing"
               tone={data.overdueBillingCount > 0 ? "danger" : "neutral"}
             />
             <AttentionItem
               count={data.upcomingBillingCount}
               description="Billing dates arriving in the next seven days"
-              href={canViewClients ? "/clients" : undefined}
+              href={canViewClients ? "/clients?billing=upcoming" : undefined}
               label="Upcoming billing"
               tone={data.upcomingBillingCount > 0 ? "warning" : "neutral"}
             />
             <AttentionItem
               count={data.openOrderCount}
               description="Orders waiting for resolution or completion"
-              href={canViewOrders ? "/orders" : undefined}
+              href={canViewOrders ? "/orders?status=open" : undefined}
               label="Open orders"
               tone={data.openOrderCount > 0 ? "warning" : "neutral"}
             />
           </div>
         </section>
 
-        <section className="dashboard-panel dashboard-orders" aria-labelledby="recent-orders-title">
+        {user.role !== "Viewer" ? <section className="dashboard-panel dashboard-orders" aria-labelledby="recent-orders-title">
           <div className="dashboard-panel-heading">
             <div>
               <span className="dashboard-kicker">Order activity</span>
@@ -176,7 +176,7 @@ function DashboardContent({ user }: { user: UserProfile }) {
               ))}
             </div>
           )}
-        </section>
+        </section> : null}
       </div>
 
       <section className="dashboard-panel dashboard-distribution" aria-labelledby="subscription-title">

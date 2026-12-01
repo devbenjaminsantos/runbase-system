@@ -1,10 +1,12 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { FormEvent, Suspense, useEffect, useMemo, useState } from "react";
 import { Edit2, Plus, RefreshCcw, Search, ShieldCheck, Trash2, X } from "lucide-react";
 import { ProtectedPage } from "../../components/ProtectedPage";
-import { ApiError, apiFetch } from "../../lib/api";
+import { ApiError, apiFetch, getApiErrorDetails } from "../../lib/api";
 import { formatCurrency } from "../../lib/format";
+import { replaceUrlFilter } from "../../lib/navigation";
 
 type PlanStage = "Trial" | "Free" | "Plus" | "Premium";
 type OrderStatus = "Pending" | "Processing" | "Completed" | "Cancelled";
@@ -12,6 +14,8 @@ type OrderStatus = "Pending" | "Processing" | "Completed" | "Cancelled";
 type OrderRow = {
   id: string;
   clientId: string;
+  planId: string | null;
+  planName: string | null;
   planStage: PlanStage;
   status: OrderStatus;
   finalAmount: number;
@@ -25,37 +29,58 @@ type ClientRow = {
 
 type OrderForm = {
   clientId: string;
-  planStage: PlanStage;
+  planId: string;
   status: OrderStatus;
   finalAmount: string;
 };
 
+type CatalogPlan = {
+  id: string;
+  name: string;
+  stage: PlanStage;
+  price: number;
+};
+
+const orderStatuses = ["Pending", "Processing", "Completed", "Cancelled"] as const;
+const emptyOrders: OrderRow[] = [];
+
 const emptyForm: OrderForm = {
   clientId: "",
-  planStage: "Free",
+  planId: "",
   status: "Pending",
-  finalAmount: "0"
+  finalAmount: ""
 };
 
 export default function OrdersPage() {
   return (
     <ProtectedPage roles={["Admin", "Manager", "Support"]} subtitle="Commercial activity" title="Orders">
-      {(user) => <OrdersTable canManageOrders={user.role === "Admin" || user.role === "Manager"} />}
+      {(user) => (
+        <Suspense fallback={<div className="state" role="status">Loading orders</div>}>
+          <OrdersTable canManageOrders={user.role === "Admin" || user.role === "Manager"} />
+        </Suspense>
+      )}
     </ProtectedPage>
   );
 }
 
 function OrdersTable({ canManageOrders }: { canManageOrders: boolean }) {
-  const [orders, setOrders] = useState<OrderRow[]>([]);
+  const searchParams = useSearchParams();
+  const [loadedOrders, setOrders] = useState<OrderRow[] | null>(null);
+  const orders = loadedOrders ?? emptyOrders;
   const [clients, setClients] = useState<ClientRow[]>([]);
+  const [catalog, setCatalog] = useState<CatalogPlan[] | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
   const [query, setQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"All" | OrderStatus>("All");
+  const requestedStatus = searchParams.get("status") ?? "";
+  const statusFilter = requestedStatus === "open" || orderStatuses.some((status) => status.toLowerCase() === requestedStatus)
+    ? requestedStatus
+    : "all";
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingOrder, setEditingOrder] = useState<OrderRow | null>(null);
   const [form, setForm] = useState<OrderForm>(emptyForm);
   const [message, setMessage] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [pendingOrderId, setPendingOrderId] = useState<string | null>(null);
 
   useEffect(() => {
     void loadData();
@@ -73,14 +98,16 @@ function OrdersTable({ canManageOrders }: { canManageOrders: boolean }) {
       const matchesQuery = !normalizedQuery || [
         client?.name ?? order.clientId,
         client?.maskedEmail ?? "",
-        order.planStage,
+        order.planName ?? order.planStage,
         order.status,
         String(order.finalAmount)
       ]
         .join(" ")
         .toLowerCase()
         .includes(normalizedQuery);
-      const matchesStatus = statusFilter === "All" || order.status === statusFilter;
+      const matchesStatus = statusFilter === "open"
+        ? isOpen(order)
+        : statusFilter === "all" || order.status.toLowerCase() === statusFilter;
 
       return matchesQuery && matchesStatus;
     });
@@ -90,12 +117,14 @@ function OrdersTable({ canManageOrders }: { canManageOrders: boolean }) {
     setState("loading");
 
     try {
-      const [ordersResult, clientsResult] = await Promise.all([
+      const [ordersResult, clientsResult, catalogResult] = await Promise.all([
         apiFetch<OrderRow[]>("/api/orders"),
-        apiFetch<ClientRow[]>("/api/clients")
+        apiFetch<ClientRow[]>("/api/clients"),
+        canManageOrders ? apiFetch<CatalogPlan[]>("/api/orders/catalog").catch(() => null) : null
       ]);
       setOrders(ordersResult);
       setClients(clientsResult);
+      setCatalog(catalogResult);
       setState("ready");
     } catch {
       setState("error");
@@ -116,7 +145,7 @@ function OrdersTable({ canManageOrders }: { canManageOrders: boolean }) {
     setEditingOrder(order);
     setForm({
       clientId: order.clientId,
-      planStage: order.planStage,
+      planId: catalog?.some((plan) => plan.id === order.planId) ? order.planId ?? "" : "",
       status: order.status,
       finalAmount: String(order.finalAmount)
     });
@@ -133,36 +162,28 @@ function OrdersTable({ canManageOrders }: { canManageOrders: boolean }) {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isSaving || !canManageOrders) {
+      return;
+    }
     setIsSaving(true);
     setMessage(null);
 
     try {
       const payload = {
         clientId: form.clientId,
-        planStage: form.planStage,
+        planId: form.planId,
         status: form.status,
         finalAmount: Number(form.finalAmount)
       };
 
-      if (editingOrder) {
-        await apiFetch<OrderRow>(`/api/orders/${editingOrder.id}`, {
-          method: "PUT",
-          headers: {
-            "content-type": "application/json"
-          },
-          body: JSON.stringify(payload)
-        });
-      } else {
-        await apiFetch<OrderRow>("/api/orders", {
-          method: "POST",
-          headers: {
-            "content-type": "application/json"
-          },
-          body: JSON.stringify(payload)
-        });
-      }
-
-      await loadData();
+      const saved = await apiFetch<OrderRow>(editingOrder ? `/api/orders/${editingOrder.id}` : "/api/orders", {
+        method: editingOrder ? "PUT" : "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      setOrders((current) => editingOrder
+        ? (current ?? []).map((order) => order.id === saved.id ? saved : order)
+        : [saved, ...(current ?? [])]);
       closeForm();
     } catch (error) {
       setMessage(getOrderErrorMessage(error));
@@ -172,44 +193,63 @@ function OrdersTable({ canManageOrders }: { canManageOrders: boolean }) {
   }
 
   async function handleStatusChange(order: OrderRow, status: OrderStatus) {
+    if (pendingOrderId || !isOpen(order) || status === order.status) {
+      return;
+    }
+    setPendingOrderId(order.id);
     setMessage(null);
 
     try {
-      await apiFetch<OrderRow>(`/api/orders/${order.id}/status`, {
+      const saved = await apiFetch<OrderRow>(`/api/orders/${order.id}/status`, {
         method: "PATCH",
         headers: {
           "content-type": "application/json"
         },
         body: JSON.stringify({ status })
       });
-      await loadData();
+      setOrders((current) => current?.map((item) => item.id === order.id ? saved : item) ?? null);
     } catch (error) {
       setMessage(getOrderErrorMessage(error));
+    } finally {
+      setPendingOrderId(null);
     }
   }
 
   async function handleDelete(order: OrderRow) {
+    if (pendingOrderId || !canManageOrders || !isOpen(order) || !window.confirm("Delete this order?")) {
+      return;
+    }
+    setPendingOrderId(order.id);
     setMessage(null);
 
     try {
       await apiFetch<void>(`/api/orders/${order.id}`, {
         method: "DELETE"
       });
-      await loadData();
+      setOrders((current) => current?.filter((item) => item.id !== order.id) ?? null);
     } catch (error) {
-      setMessage(getOrderErrorMessage(error));
+      setMessage(getOrderErrorMessage(error, true));
+    } finally {
+      setPendingOrderId(null);
     }
   }
 
-  if (state === "loading") {
-    return <div className="state">Loading</div>;
+  if (!loadedOrders && state === "loading") {
+    return <div className="state" role="status">Loading orders</div>;
   }
 
-  if (state === "error") {
-    return <div className="state state-error">Unable to load orders</div>;
+  if (!loadedOrders && state === "error") {
+    return (
+      <div className="state state-error" role="alert">
+        <p>Unable to load orders.</p>
+        <button className="button button-secondary" onClick={() => void loadData()} type="button">Try again</button>
+      </div>
+    );
   }
 
-  const openOrders = orders.filter((order) => order.status === "Pending" || order.status === "Processing").length;
+  const isBusy = isSaving || Boolean(pendingOrderId) || state === "loading";
+  const canSelectPlan = Boolean(catalog?.length);
+  const openOrders = orders.filter(isOpen).length;
 
   return (
     <div className="orders-page">
@@ -224,11 +264,11 @@ function OrdersTable({ canManageOrders }: { canManageOrders: boolean }) {
             <span className="sr-only">Search orders</span>
             <input onChange={(event) => setQuery(event.target.value)} placeholder="Search orders" type="search" value={query} />
           </label>
-          <button aria-label="Refresh orders" className="icon-button" onClick={() => void loadData()} title="Refresh orders" type="button">
+          <button aria-label="Refresh orders" className="icon-button" disabled={isBusy} onClick={() => void loadData()} title="Refresh orders" type="button">
             <RefreshCcw aria-hidden size={16} />
           </button>
           {canManageOrders ? (
-            <button className="button" disabled={clients.length === 0} onClick={openCreateForm} type="button">
+            <button className="button" disabled={isBusy || clients.length === 0 || !canSelectPlan} onClick={openCreateForm} type="button">
               <Plus aria-hidden size={16} />
               <span>New order</span>
             </button>
@@ -237,12 +277,12 @@ function OrdersTable({ canManageOrders }: { canManageOrders: boolean }) {
       </div>
 
       <div className="segmented-control" aria-label="Filter orders by status">
-        {(["All", "Pending", "Processing", "Completed", "Cancelled"] as const).map((status) => (
+        {(["All", "Open", ...orderStatuses] as const).map((status) => (
           <button
-            aria-pressed={statusFilter === status}
-            className={statusFilter === status ? "segmented-control-active" : ""}
+            aria-pressed={statusFilter === status.toLowerCase()}
+            className={statusFilter === status.toLowerCase() ? "segmented-control-active" : ""}
             key={status}
-            onClick={() => setStatusFilter(status)}
+            onClick={() => replaceUrlFilter("status", status === "All" ? null : status.toLowerCase())}
             type="button"
           >
             {status}
@@ -251,7 +291,10 @@ function OrdersTable({ canManageOrders }: { canManageOrders: boolean }) {
       </div>
 
       {canManageOrders && clients.length === 0 ? <div className="state">Create a client before creating orders.</div> : null}
-      {message ? <div className="alert alert-error">{message}</div> : null}
+      {canManageOrders && catalog?.length === 0 ? <div className="state">Activate a plan before creating or editing orders.</div> : null}
+      {canManageOrders && catalog === null ? <div className="alert alert-error" role="alert">Unable to load the plan catalog. Refresh orders to retry.</div> : null}
+      {state === "error" ? <div className="alert alert-error" role="alert">Unable to refresh orders. The list shows the last loaded data.</div> : null}
+      {message ? <div className="alert alert-error" role="alert">{message}</div> : null}
 
       <div className={`orders-workspace ${isFormOpen ? "orders-workspace-panel-open" : ""}`}>
         <section className="data-table-panel" aria-label="Order records">
@@ -283,26 +326,23 @@ function OrdersTable({ canManageOrders }: { canManageOrders: boolean }) {
                             {client ? <span className="protected-value"><ShieldCheck aria-hidden size={13} /> {client.maskedEmail}</span> : <span className="order-id">{order.clientId}</span>}
                           </div>
                         </td>
-                        <td><span className={`plan-badge plan-badge-${order.planStage.toLowerCase()}`}>{order.planStage}</span></td>
+                        <td><span className={`plan-badge plan-badge-${order.planStage.toLowerCase()}`}>{order.planName ?? order.planStage}</span></td>
                         <td>
-                          <select aria-label={`Status for ${client?.name ?? "order"}`} className={`input table-select order-status-select order-status-${order.status.toLowerCase()}`} onChange={(event) => void handleStatusChange(order, event.target.value as OrderStatus)} value={order.status}>
-                            <option value="Pending">Pending</option>
-                            <option value="Processing">Processing</option>
-                            <option value="Completed">Completed</option>
-                            <option value="Cancelled">Cancelled</option>
+                          <select aria-label={`Status for ${client?.name ?? "order"}`} className={`input table-select order-status-select order-status-${order.status.toLowerCase()}`} disabled={isBusy || !isOpen(order)} onChange={(event) => void handleStatusChange(order, event.target.value as OrderStatus)} value={order.status}>
+                            {orderStatuses.map((status) => <option key={status} value={status}>{status}</option>)}
                           </select>
                         </td>
                         <td><span className="order-amount">{formatCurrency(order.finalAmount)}</span></td>
                         {canManageOrders ? (
                           <td>
-                            <div className="row-actions">
-                              <button aria-label={`Edit order for ${client?.name ?? "client"}`} className="icon-button" onClick={() => openEditForm(order)} title="Edit order" type="button">
+                            {isOpen(order) ? <div className="row-actions">
+                              <button aria-label={`Edit order for ${client?.name ?? "client"}`} className="icon-button" disabled={isBusy || !canSelectPlan} onClick={() => openEditForm(order)} title="Edit order" type="button">
                                 <Edit2 aria-hidden size={16} />
                               </button>
-                              <button aria-label={`Delete order for ${client?.name ?? "client"}`} className="icon-button danger-button" onClick={() => void handleDelete(order)} title="Delete order" type="button">
+                              <button aria-label={`Delete order for ${client?.name ?? "client"}`} className="icon-button danger-button" disabled={isBusy} onClick={() => void handleDelete(order)} title="Delete order" type="button">
                                 <Trash2 aria-hidden size={16} />
                               </button>
-                            </div>
+                            </div> : null}
                           </td>
                         ) : null}
                       </tr>
@@ -322,7 +362,7 @@ function OrdersTable({ canManageOrders }: { canManageOrders: boolean }) {
                   <span className="dashboard-kicker">Order record</span>
                   <h2 id="order-panel-title">{editingOrder ? "Edit order" : "New order"}</h2>
                 </div>
-                <button aria-label="Close order panel" className="icon-button" onClick={closeForm} title="Close" type="button">
+                <button aria-label="Close order panel" className="icon-button" disabled={isSaving} onClick={closeForm} title="Close" type="button">
                   <X aria-hidden size={16} />
                 </button>
               </div>
@@ -337,11 +377,12 @@ function OrdersTable({ canManageOrders }: { canManageOrders: boolean }) {
                 </div>
                 <div className="field">
                   <label htmlFor="order-plan">Plan</label>
-                  <select className="input" id="order-plan" onChange={(event) => setForm({ ...form, planStage: event.target.value as PlanStage })} value={form.planStage}>
-                    <option value="Trial">Trial</option>
-                    <option value="Free">Free</option>
-                    <option value="Plus">Plus</option>
-                    <option value="Premium">Premium</option>
+                  <select className="input" id="order-plan" onChange={(event) => {
+                    const plan = catalog?.find((item) => item.id === event.target.value);
+                    setForm({ ...form, planId: plan?.id ?? "", finalAmount: editingOrder ? form.finalAmount : String(plan?.price ?? "") });
+                  }} required value={form.planId}>
+                    <option value="">Select an active plan</option>
+                    {catalog?.map((plan) => <option key={plan.id} value={plan.id}>{plan.name} ({plan.stage})</option>)}
                   </select>
                 </div>
                 <div className="field">
@@ -359,8 +400,8 @@ function OrdersTable({ canManageOrders }: { canManageOrders: boolean }) {
                 </div>
               </div>
               <div className="detail-panel-actions">
-                <button className="button button-secondary" onClick={closeForm} type="button">Cancel</button>
-                <button className="button" disabled={isSaving} type="submit">{isSaving ? "Saving" : "Save order"}</button>
+                <button className="button button-secondary" disabled={isSaving} onClick={closeForm} type="button">Cancel</button>
+                <button className="button" disabled={isBusy || !canSelectPlan} type="submit">{isSaving ? "Saving" : "Save order"}</button>
               </div>
             </form>
           </aside>
@@ -370,8 +411,21 @@ function OrdersTable({ canManageOrders }: { canManageOrders: boolean }) {
   );
 }
 
-function getOrderErrorMessage(error: unknown): string {
+function isOpen(order: OrderRow): boolean {
+  return order.status === "Pending" || order.status === "Processing";
+}
+
+function getOrderErrorMessage(error: unknown, deleting = false): string {
   if (error instanceof ApiError) {
+    const details = getApiErrorDetails(error);
+    if (details) {
+      return details;
+    }
+
+    if (error.status === 409) {
+      return "The order or plan changed. Refresh orders before trying again.";
+    }
+
     if (error.status === 400) {
       return "Invalid order amount or status transition.";
     }
@@ -385,5 +439,5 @@ function getOrderErrorMessage(error: unknown): string {
     }
   }
 
-  return "Unable to save order.";
+  return deleting ? "Unable to delete order." : "Unable to save order.";
 }

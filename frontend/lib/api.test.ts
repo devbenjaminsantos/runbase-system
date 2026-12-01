@@ -95,6 +95,19 @@ describe("API client", () => {
     });
   });
 
+  it("preserves validation errors and domain details from JSON problems", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      detail: "Check the input.",
+      errors: { NextBillingAt: ["Select a billing date."], Name: ["Too long."] }
+    }, 400));
+
+    await expect(apiFetch("/api/clients")).rejects.toMatchObject({
+      status: 400,
+      detail: "Check the input.",
+      fieldErrors: { nextbillingat: ["Select a billing date."], name: ["Too long."] }
+    });
+  });
+
   it("adds the access token without discarding caller headers", async () => {
     writeSession(session);
     fetchMock.mockResolvedValueOnce(jsonResponse({ id: "client-id" }));

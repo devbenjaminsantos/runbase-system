@@ -50,7 +50,7 @@ export function AppShell({
               const active = pathname === item.href;
 
               return (
-                <Link className={`nav-link ${active ? "nav-link-active" : ""}`} href={item.href} key={item.href}>
+                <Link aria-current={active ? "page" : undefined} className={`nav-link ${active ? "nav-link-active" : ""}`} href={item.href} key={item.href}>
                   <Icon aria-hidden size={18} />
                   <span>{item.label}</span>
                 </Link>
@@ -65,7 +65,7 @@ export function AppShell({
                 <span>{user.role}</span>
               </span>
             </div>
-            <button className="icon-button icon-button-dark" onClick={handleLogout} title="Logout" type="button">
+            <button aria-label="Logout" className="icon-button icon-button-dark" onClick={handleLogout} title="Logout" type="button">
               <LogOut aria-hidden size={18} />
             </button>
           </div>
