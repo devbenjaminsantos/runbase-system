@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { clearSession, readSession, writeSession } from "./session";
 import type { Session } from "./types";
 
-const session: Session = {
+const session: Omit<Session, "sessionId"> = {
   accessToken: "access-token",
   refreshToken: "refresh-token",
   expiresAtUtc: "2026-08-11T18:00:00Z",
@@ -25,9 +25,15 @@ describe("session storage", () => {
   });
 
   it("writes and reads the complete session", () => {
-    writeSession(session);
+    const stored = writeSession(session);
+    expect(readSession()).toEqual(stored);
+  });
 
-    expect(readSession()).toEqual(session);
+  it("upgrades previously stored sessions with a stable identifier", () => {
+    window.localStorage.setItem("runbase.session", JSON.stringify(session));
+    const stored = readSession();
+    expect(stored).toMatchObject({ ...session, sessionId: expect.any(String) });
+    expect(readSession()).toEqual(stored);
   });
 
   it("removes malformed JSON instead of throwing", () => {

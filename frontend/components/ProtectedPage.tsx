@@ -3,8 +3,8 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { AppShell } from "./AppShell";
-import { apiFetch } from "../lib/api";
-import { readSession, writeSession } from "../lib/session";
+import { ApiError, getCurrentProfile } from "../lib/api";
+import { readSession, subscribeToSessionStorage } from "../lib/session";
 import type { UserProfile, UserRole } from "../lib/types";
 
 export function ProtectedPage({
@@ -20,7 +20,8 @@ export function ProtectedPage({
 }) {
   const router = useRouter();
   const [user, setUser] = useState<UserProfile | null>(null);
-  const [status, setStatus] = useState<"loading" | "ready" | "denied">("loading");
+  const [status, setStatus] = useState<"loading" | "ready" | "denied" | "error">("loading");
+  const [profileRequest, setProfileRequest] = useState(0);
   const allowedRoles = roles.join("|");
 
   useEffect(() => {
@@ -33,7 +34,19 @@ export function ProtectedPage({
       return;
     }
 
-    apiFetch<UserProfile>("/api/auth/me")
+    function retryProfile() {
+      setUser(null);
+      setStatus("loading");
+      setProfileRequest((request) => request + 1);
+    }
+
+    const unsubscribe = subscribeToSessionStorage(() => {
+      if (readSession()?.sessionId !== session.sessionId) {
+        retryProfile();
+      }
+    });
+
+    getCurrentProfile()
       .then((profile) => {
         if (!active) {
           return;
@@ -41,28 +54,48 @@ export function ProtectedPage({
 
         const currentSession = readSession();
 
-        if (!currentSession) {
-          router.replace("/login");
+        if (currentSession?.sessionId !== session.sessionId) {
+          retryProfile();
           return;
         }
 
-        writeSession({ ...currentSession, user: profile });
         setUser(profile);
         setStatus(roleSet.has(profile.role) ? "ready" : "denied");
       })
-      .catch(() => {
-        if (active) {
+      .catch((error: unknown) => {
+        if (!active) {
+          return;
+        }
+        const currentSession = readSession();
+        if (!currentSession || (error instanceof ApiError && error.status === 401)) {
           router.replace("/login");
+        } else if (currentSession.sessionId !== session.sessionId) {
+          retryProfile();
+        } else {
+          setStatus("error");
         }
       });
 
     return () => {
       active = false;
+      unsubscribe();
     };
-  }, [allowedRoles, router]);
+  }, [allowedRoles, profileRequest, router]);
+
+  if (status === "error") {
+    return (
+      <div className="state state-error" role="alert">
+        <p>Unable to verify your session.</p>
+        <button className="button button-secondary" onClick={() => {
+          setStatus("loading");
+          setProfileRequest((request) => request + 1);
+        }} type="button">Try again</button>
+      </div>
+    );
+  }
 
   if (status === "loading" || !user) {
-    return <div className="state">Loading</div>;
+    return <div className="state" role="status">Loading</div>;
   }
 
   if (status === "denied") {

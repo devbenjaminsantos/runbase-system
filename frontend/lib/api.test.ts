@@ -3,16 +3,18 @@ import {
   ApiError,
   apiFetch,
   createInitialAccount,
+  getCurrentProfile,
   getInitialSetupStatus,
   login,
-  logout
+  logout,
+  SessionChangedError
 } from "./api";
 import { readSession, writeSession } from "./session";
 import type { Session } from "./types";
 
 const apiBaseUrl = "http://localhost:5140";
 
-const session: Session = {
+const session: Omit<Session, "sessionId"> = {
   accessToken: "access-token",
   refreshToken: "refresh-token",
   expiresAtUtc: "2026-08-11T18:00:00Z",
@@ -25,7 +27,7 @@ const session: Session = {
   }
 };
 
-const refreshedSession: Session = {
+const refreshedSession = {
   ...session,
   accessToken: "next-access-token",
   refreshToken: "next-refresh-token"
@@ -109,7 +111,7 @@ describe("API client", () => {
   });
 
   it("rotates the session and retries once after an unauthorized response", async () => {
-    writeSession(session);
+    const { sessionId } = writeSession(session);
     fetchMock
       .mockResolvedValueOnce(jsonResponse({ message: "Unauthorized" }, 401))
       .mockResolvedValueOnce(jsonResponse(refreshedSession))
@@ -123,11 +125,11 @@ describe("API client", () => {
     expect(fetchMock.mock.calls[1][0]).toBe(`${apiBaseUrl}/api/auth/refresh`);
     const retryHeaders = fetchMock.mock.calls[2][1]?.headers as Headers;
     expect(retryHeaders.get("authorization")).toBe("Bearer next-access-token");
-    expect(readSession()).toEqual(refreshedSession);
+    expect(readSession()).toEqual({ ...refreshedSession, sessionId });
   });
 
   it("shares one refresh operation between concurrent unauthorized requests", async () => {
-    writeSession(session);
+    const { sessionId } = writeSession(session);
     fetchMock
       .mockResolvedValueOnce(jsonResponse({ message: "Unauthorized" }, 401))
       .mockResolvedValueOnce(jsonResponse({ message: "Unauthorized" }, 401))
@@ -146,7 +148,7 @@ describe("API client", () => {
     expect(fetchMock.mock.calls.filter(([url]) =>
       url === `${apiBaseUrl}/api/auth/refresh`
     )).toHaveLength(1);
-    expect(readSession()).toEqual(refreshedSession);
+    expect(readSession()).toEqual({ ...refreshedSession, sessionId });
   });
 
   it("clears the session and reports the original 401 when refresh is rejected", async () => {
@@ -226,7 +228,45 @@ describe("API client", () => {
     resolveRefresh(jsonResponse(refreshedSession));
 
     await expect(logoutRequest).resolves.toEqual({ remoteRevocation: "succeeded" });
-    await expect(request).rejects.toEqual(new ApiError("Request failed", 401));
+    await expect(request).rejects.toBeInstanceOf(SessionChangedError);
     expect(readSession()).toBeNull();
+  });
+
+  it("keeps the session when refresh is temporarily unavailable", async () => {
+    const stored = writeSession(session);
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({}, 401))
+      .mockResolvedValueOnce(jsonResponse({}, 503));
+
+    await expect(apiFetch("/api/users")).rejects.toMatchObject({ status: 503 });
+    expect(readSession()).toEqual(stored);
+  });
+
+  it("does not replay an old request after signing in again", async () => {
+    writeSession(session);
+    const pending = Promise.withResolvers<Response>();
+    fetchMock.mockReturnValueOnce(pending.promise);
+
+    const request = apiFetch("/api/clients", { method: "POST" });
+    const replacement = writeSession({ ...session, accessToken: "replacement-token" });
+    pending.resolve(jsonResponse({}, 401));
+
+    await expect(request).rejects.toBeInstanceOf(SessionChangedError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(readSession()).toEqual(replacement);
+  });
+
+  it("rejects a profile response from an account that was replaced", async () => {
+    writeSession(session);
+    const pending = Promise.withResolvers<Response>();
+    fetchMock.mockReturnValueOnce(pending.promise);
+
+    const request = getCurrentProfile();
+    const user = { ...session.user, id: "different-user" };
+    const replacement = writeSession({ ...session, user });
+    pending.resolve(jsonResponse(session.user));
+
+    await expect(request).rejects.toBeInstanceOf(SessionChangedError);
+    expect(readSession()).toEqual(replacement);
   });
 });

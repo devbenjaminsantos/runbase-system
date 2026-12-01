@@ -2,11 +2,13 @@ import { clearSession, readSession, writeSession } from "./session";
 import type {
   AuthTokenResponse,
   InitialAccountInput,
-  InitialSetupStatus
+  InitialSetupStatus,
+  Session,
+  UserProfile
 } from "./types";
 
 const apiBaseUrl = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:5140";
-let activeRefresh: { refreshToken: string; promise: Promise<boolean> } | null = null;
+let activeRefresh: { sessionId: string; refreshToken: string; promise: Promise<void> } | null = null;
 
 export type LogoutResult =
   | { remoteRevocation: "succeeded" }
@@ -19,6 +21,12 @@ export class ApiError extends Error {
     public readonly status: number
   ) {
     super(message);
+  }
+}
+
+export class SessionChangedError extends Error {
+  constructor() {
+    super("The current session changed");
   }
 }
 
@@ -93,13 +101,20 @@ export async function logout(): Promise<LogoutResult> {
 }
 
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
-  var response = await fetchWithAccessToken(path, init);
+  const originalSession = readSession();
+  const sessionId = originalSession?.sessionId;
+  let response = await fetchWithAccessToken(path, init, originalSession?.accessToken);
+  let currentSession = requireCurrentSession(sessionId);
 
-  if (response.status === 401) {
-    var refreshed = await refreshSessionOnce();
+  if (response.status === 401 && currentSession) {
+    if (currentSession.accessToken === originalSession?.accessToken) {
+      await refreshSessionOnce(currentSession);
+    }
 
-    if (refreshed) {
-      response = await fetchWithAccessToken(path, init);
+    currentSession = requireCurrentSession(sessionId);
+    if (currentSession) {
+      response = await fetchWithAccessToken(path, init, currentSession.accessToken);
+      requireCurrentSession(sessionId);
     }
   }
 
@@ -111,47 +126,74 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
     return undefined as T;
   }
 
-  return response.json() as Promise<T>;
+  const body = await response.json() as T;
+  requireCurrentSession(sessionId);
+  return body;
 }
 
-async function fetchWithAccessToken(path: string, init: RequestInit): Promise<Response> {
-  var session = readSession();
-  var headers = new Headers(init.headers);
-
-  if (session) {
-    headers.set("authorization", `Bearer ${session.accessToken}`);
+export async function getCurrentProfile(): Promise<UserProfile> {
+  const session = readSession();
+  if (!session) {
+    throw new ApiError("Authentication required", 401);
   }
 
+  const profile = await apiFetch<UserProfile>("/api/auth/me");
+  const currentSession = requireCurrentSession(session.sessionId);
+  if (!currentSession || currentSession.user.id !== profile.id) {
+    throw new SessionChangedError();
+  }
+
+  writeSession({ ...currentSession, user: profile }, session.sessionId);
+  return profile;
+}
+
+function requireCurrentSession(sessionId: string | undefined): Session | null {
+  const session = readSession();
+  if (session?.sessionId !== sessionId) {
+    throw new SessionChangedError();
+  }
+  return session;
+}
+
+function fetchWithAccessToken(path: string, init: RequestInit, accessToken?: string): Promise<Response> {
+  const headers = new Headers(init.headers);
+  if (accessToken) {
+    headers.set("authorization", `Bearer ${accessToken}`);
+  }
   return fetch(`${apiBaseUrl}${path}`, {
     ...init,
     headers
   });
 }
 
-function refreshSessionOnce(): Promise<boolean> {
-  var session = readSession();
-
-  if (!session) {
-    return Promise.resolve(false);
-  }
-
-  if (activeRefresh?.refreshToken === session.refreshToken) {
+function refreshSessionOnce(session: Session): Promise<void> {
+  if (activeRefresh?.sessionId === session.sessionId && activeRefresh.refreshToken === session.refreshToken) {
     return activeRefresh.promise;
   }
 
-  var refreshToken = session.refreshToken;
-  var promise = refreshSession(session).finally(() => {
+  const promise = rotateSession(session).finally(() => {
     if (activeRefresh?.promise === promise) {
       activeRefresh = null;
     }
   });
 
-  activeRefresh = { refreshToken, promise };
+  activeRefresh = { sessionId: session.sessionId, refreshToken: session.refreshToken, promise };
   return promise;
 }
 
-async function refreshSession(session: AuthTokenResponse): Promise<boolean> {
-  var response = await fetch(`${apiBaseUrl}/api/auth/refresh`, {
+function rotateSession(session: Session): Promise<void> {
+  if (navigator.locks) {
+    return navigator.locks.request("runbase.session.refresh", () => refreshSession(session));
+  }
+  return refreshSession(session);
+}
+
+async function refreshSession(session: Session): Promise<void> {
+  if (requireCurrentSession(session.sessionId)?.refreshToken !== session.refreshToken) {
+    return;
+  }
+
+  const response = await fetch(`${apiBaseUrl}/api/auth/refresh`, {
     method: "POST",
     headers: {
       "content-type": "application/json"
@@ -159,18 +201,19 @@ async function refreshSession(session: AuthTokenResponse): Promise<boolean> {
     body: JSON.stringify({ refreshToken: session.refreshToken })
   });
 
-  var currentSession = readSession();
-
-  if (currentSession?.refreshToken !== session.refreshToken) {
-    return false;
-  }
-
   if (!response.ok) {
-    clearSession();
-    return false;
+    if (requireCurrentSession(session.sessionId)?.refreshToken !== session.refreshToken) {
+      return;
+    }
+    if ([401, 403, 404].includes(response.status)) {
+      clearSession();
+      throw new ApiError("Request failed", 401);
+    }
+    throw new ApiError("Session refresh unavailable", response.status);
   }
 
-  var nextSession = (await response.json()) as AuthTokenResponse;
-  writeSession(nextSession);
-  return true;
+  const nextSession = (await response.json()) as AuthTokenResponse;
+  if (requireCurrentSession(session.sessionId)?.refreshToken === session.refreshToken) {
+    writeSession(nextSession, session.sessionId);
+  }
 }

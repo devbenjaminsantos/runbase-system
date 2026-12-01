@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Clock3, LogOut, RefreshCcw, ShieldCheck } from "lucide-react";
 import { ProtectedPage } from "../../components/ProtectedPage";
-import { apiFetch, logout } from "../../lib/api";
+import { getCurrentProfile, logout } from "../../lib/api";
 import { formatDateTime } from "../../lib/format";
 import { readSession } from "../../lib/session";
 import type { UserProfile } from "../../lib/types";
@@ -37,7 +37,7 @@ function SettingsContent({ initialUser }: { initialUser: UserProfile }) {
     setMessage(null);
 
     try {
-      const profile = await apiFetch<UserProfile>("/api/auth/me");
+      const profile = await getCurrentProfile();
       setUser(profile);
       setExpiresAt(readSession()?.expiresAtUtc ?? null);
       setMessage("Profile refreshed.");

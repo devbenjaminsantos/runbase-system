@@ -14,7 +14,8 @@ import { writeSession } from "../../lib/session";
 
 export default function LoginPage() {
   const router = useRouter();
-  const [mode, setMode] = useState<"loading" | "login" | "setup">("loading");
+  const [mode, setMode] = useState<"loading" | "login" | "setup" | "unavailable">("loading");
+  const [setupRequest, setSetupRequest] = useState(0);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -25,12 +26,13 @@ export default function LoginPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
-    let isActive = true;
-
     if (new URLSearchParams(window.location.search).get("logout") === "local-only") {
       setNotice("Your local session was cleared, but remote token revocation could not be confirmed.");
     }
+  }, []);
 
+  useEffect(() => {
+    let isActive = true;
     getInitialSetupStatus()
       .then((status) => {
         if (isActive) {
@@ -39,17 +41,20 @@ export default function LoginPage() {
       })
       .catch(() => {
         if (isActive) {
-          setError("Unable to reach the authentication service.");
+          setMode("unavailable");
         }
       });
 
     return () => {
       isActive = false;
     };
-  }, []);
+  }, [setupRequest]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if ((mode !== "login" && mode !== "setup") || isSubmitting) {
+      return;
+    }
     setError(null);
 
     if (mode === "setup" && password !== passwordConfirmation) {
@@ -75,8 +80,12 @@ export default function LoginPage() {
         setError("Check the account information and use a password with at least 12 characters.");
       } else if (err instanceof ApiError && err.status === 403) {
         setError("User inactive");
+      } else if (err instanceof ApiError && err.status === 401) {
+        setError("Invalid credentials");
+      } else if (err instanceof ApiError && err.status === 429) {
+        setError("Too many attempts. Try again in a few minutes.");
       } else {
-        setError(mode === "setup" ? "Unable to create the administrator account." : "Invalid credentials");
+        setError(mode === "setup" ? "Unable to create the administrator account." : "Unable to reach the authentication service.");
       }
     } finally {
       setIsSubmitting(false);
@@ -124,7 +133,16 @@ export default function LoginPage() {
                 : "Sign in to continue to your operations workspace."}
             </p>
           </div>
-          {mode === "loading" ? <div className="state login-state">Checking workspace setup</div> : null}
+          {mode === "loading" ? <div className="state login-state" role="status">Checking workspace setup</div> : null}
+          {mode === "unavailable" ? (
+            <div className="alert alert-error" role="alert">
+              <p>Unable to reach the authentication service.</p>
+              <button className="button button-secondary" onClick={() => {
+                setMode("loading");
+                setSetupRequest((request) => request + 1);
+              }} type="button">Try again</button>
+            </div>
+          ) : null}
           {mode === "setup" ? (
             <div className="field">
               <label htmlFor="name">Name</label>
@@ -142,7 +160,7 @@ export default function LoginPage() {
               />
             </div>
           ) : null}
-          {mode !== "loading" ? (
+          {mode === "login" || mode === "setup" ? (
             <>
               <div className="field">
                 <label htmlFor="email">Email</label>
@@ -219,8 +237,8 @@ export default function LoginPage() {
               </button>
             </>
           ) : null}
-          {error ? <div className="alert alert-error">{error}</div> : null}
-          {notice ? <div className="alert alert-info">{notice}</div> : null}
+          {error ? <div className="alert alert-error" role="alert">{error}</div> : null}
+          {notice ? <div className="alert alert-info" role="status">{notice}</div> : null}
           <div className="login-form-footer">
             <span><span className="login-status-dot" /> Authentication gateway</span>
             <span>RunBase <ArrowUpRight aria-hidden size={13} /></span>

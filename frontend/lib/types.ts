@@ -15,7 +15,7 @@ export type AuthTokenResponse = {
   user: UserProfile;
 };
 
-export type Session = AuthTokenResponse;
+export type Session = AuthTokenResponse & { sessionId: string };
 
 export type InitialSetupStatus = {
   setupRequired: boolean;
