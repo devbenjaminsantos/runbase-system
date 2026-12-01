@@ -36,8 +36,9 @@ public sealed class InMemoryUserRepository : IUserRepository
         User user,
         CancellationToken cancellationToken = default)
     {
-        return ExecuteWriteAsync(_ =>
+        return ExecuteWriteAsync(writeToken =>
         {
+            writeToken.ThrowIfCancellationRequested();
             var existingUsers = _users.Values.ToList();
             var legacySeed = existingUsers.FirstOrDefault(LegacySeedAdmin.IsLegacySeed);
 
