@@ -139,6 +139,7 @@ jobs:
 
       - name: Apply migrations to disposable PostgreSQL
         run: |
+          dotnet restore RunBase.slnx
           dotnet tool restore --tool-manifest dotnet-tools.json
           dotnet tool run dotnet-ef database update --project src/RunBase.Infrastructure --startup-project src/RunBase.Api
         working-directory: backend
