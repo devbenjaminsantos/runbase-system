@@ -7,11 +7,11 @@ namespace RunBase.Infrastructure.Security;
 
 public sealed class AesGcmSensitiveDataProtector : ISensitiveDataProtector
 {
-    private const int KeySize = 32;
     private const int NonceSize = 12;
     private const int TagSize = 16;
     private const string Prefix = "aesgcm-v1";
-    private static readonly byte[] EphemeralDevelopmentKey = RandomNumberGenerator.GetBytes(KeySize);
+    private static readonly byte[] EphemeralDevelopmentKey =
+        RandomNumberGenerator.GetBytes(SensitiveDataProtectionOptions.KeySize);
 
     private readonly byte[] _key;
 
@@ -78,7 +78,7 @@ public sealed class AesGcmSensitiveDataProtector : ISensitiveDataProtector
 
         var configuredKey = Convert.FromBase64String(options.Key);
 
-        if (configuredKey.Length != KeySize)
+        if (configuredKey.Length != SensitiveDataProtectionOptions.KeySize)
         {
             throw new InvalidOperationException("Sensitive data key must be a 256-bit base64 value.");
         }

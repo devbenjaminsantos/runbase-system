@@ -8,7 +8,8 @@ This document tracks the current cloud deployment direction after moving away fr
 Frontend: Vercel
 API: Containerized ASP.NET Core Web API
 Database: Neon Postgres
-CI/CD: GitHub Actions
+CI: GitHub Actions
+Production rollout: Manual
 ```
 
 ## Database
@@ -22,10 +23,61 @@ Neon Postgres
 Required connection string shape:
 
 ```text
-ConnectionStrings__DefaultConnection=Host=<neon-host>;Database=<database>;Username=<user>;Password=<password>;SSL Mode=Require;Trust Server Certificate=true
+ConnectionStrings__DefaultConnection=Host=<neon-host>;Database=<database>;Username=<user>;Password=<password>;SSL Mode=VerifyFull
 ```
 
-Do not commit real passwords or full production connection strings.
+Use the database endpoint hostname and a trusted root CA so Npgsql can verify the certificate
+and hostname. Keep credentials in the deployment environment. Use a direct, unpooled connection
+for migrations and backups, with a database role that owns the application schema. Give the
+runtime role table access and read access to `__EFMigrationsHistory` so it can verify readiness.
+[Npgsql TLS reference](https://www.npgsql.org/doc/security.html) ·
+[Neon connection pooling](https://neon.com/docs/connect/connection-pooling)
+
+### Apply and verify migrations
+
+1. Check out the release commit and confirm its GitHub Actions checks passed. Identify the previous live
+   commit, the production database branch and its last applied migration.
+2. Verify the Neon history window and record a recovery point. Rehearse the migration on an isolated
+   branch before using the production database. Include any data backfill in the rehearsal.
+3. Schedule a maintenance window and pause application writes for the release ending in
+   `20261201000400_UseCivilBillingDates`. It replaces the refresh-token storage format, adds order
+   integrity constraints and converts billing dates. The previous API requires the previous schema.
+4. Set `ConnectionStrings__DefaultConnection` in the migration process environment using the direct
+   migration-role connection. Review the idempotent SQL, then apply the migrations once.
+
+   ```bash
+   cd backend
+   dotnet tool restore --tool-manifest dotnet-tools.json
+   dotnet tool run dotnet-ef migrations script --idempotent --project src/RunBase.Infrastructure --startup-project src/RunBase.Api
+   dotnet tool run dotnet-ef database update --project src/RunBase.Infrastructure --startup-project src/RunBase.Api
+   ```
+
+5. Compare the newest production migration in `__EFMigrationsHistory` with the release's latest
+   migration. Publish the tested commit on Render, then verify that `/health/ready` returns HTTP 200
+   and reports that commit.
+6. Publish the same commit on Vercel. Expose Vercel system environment variables and confirm that
+   `/health` reports the tested commit. Open `/login`, verify an authenticated read and resume writes.
+
+The refresh-token migration is forward-only for session data. Its downgrade discards refresh sessions,
+so users would have to sign in again. Prefer a forward fix. If recovery requires the previous release,
+restore its compatible database state and review the impact of writes since the recovery point before
+restoring traffic.
+
+### Back up and rehearse recovery
+
+Record who owns recovery, the acceptable data-loss and downtime targets, and the backup retention
+needed to meet them. Confirm the Neon point-in-time history window matches those targets and keep
+encrypted backups under separate access control when you need independent retention.
+
+Rehearse restoring to a separate branch or database and confirm the schema, row counts and application
+reads with the encryption key matching that backup. Record the actual restore duration. A production
+point-in-time restore can discard writes after the chosen point. Identify those writes and pause writers
+before approving recovery or promoting the restored database.
+[Neon point-in-time recovery](https://neon.com/docs/postgres/backup-restore/branch-restore)
+
+Store the matching `Security__SensitiveData__Key` in the secret manager, separately from database
+backups. Changing this key changes both decryption and email lookup hashes. Plan rotation as a data
+migration that preserves decryptability and regenerated lookup hashes.
 
 ## API Container
 
@@ -52,7 +104,12 @@ Validate:
 
 ```bash
 curl http://localhost:8080/health
+curl --fail http://localhost:8080/health/ready
 ```
+
+`/health` confirms the API process can handle requests. `/health/ready` returns 503 if PostgreSQL is
+unavailable or required EF migrations are missing. Apply the migrations to the target database before
+using the API. The response includes the deployed Git SHA on Render.
 
 ## Required API Environment Variables
 
@@ -73,7 +130,8 @@ When the database has no users, the login page opens the initial account form. A
 
 ## API Hosting - Render
 
-Render builds the API directly from the repository Dockerfile, provides the public HTTPS endpoint, stores environment variables, and monitors the `/health` endpoint.
+Render builds the API from the repository Dockerfile, provides the public HTTPS endpoint and stores
+environment variables. Verify `/health/ready` during the rollout.
 
 Render manual settings for this monorepo:
 
@@ -83,9 +141,13 @@ Root Directory: backend
 Dockerfile Path: ./Dockerfile
 Docker Build Context Directory: .
 Health Check Path: /health
+Auto-Deploy: Off
 ```
 
 The repository also includes `render.yaml` with the same service shape for Blueprint-based setup.
+The Blueprint uses `/health` during this rollout because automatic Blueprint sync can update the probe
+as soon as a config change reaches the linked branch. Switch to `/health/ready` after the new API is
+live and its database migration has been verified. [Render Blueprint sync](https://render.com/docs/infrastructure-as-code#disabling-automatic-sync)
 
 ## Frontend
 
@@ -107,28 +169,22 @@ After the API is published, update the API CORS setting:
 Frontend__AllowedOrigins__0=https://<vercel-domain>
 ```
 
-## GitHub Actions CI/CD
+## GitHub Actions CI
 
-The workflow `.github/workflows/backend-ci.yml` runs on pushes and pull requests that change backend, frontend, Render config, or the workflow itself.
+The workflow `.github/workflows/backend-ci.yml` runs on pushes and pull requests that change backend,
+frontend, Render config or the workflow itself. It can also be run manually from GitHub Actions.
 
 Pipeline checks:
 
 ```text
 Backend: restore, build, xUnit tests
 Frontend: npm ci, Vitest, Next.js production build, Playwright
-API container: Docker image build from backend/Dockerfile
+API container: Docker build and smoke test on disposable PostgreSQL, before and after migrations
 ```
 
-Production deploys are triggered only on pushes to `main`.
-
-Required repository secrets:
-
-```text
-RENDER_DEPLOY_HOOK_URL
-VERCEL_DEPLOY_HOOK_URL
-```
-
-If a deploy hook secret is not configured, the workflow keeps the checks green and skips that deploy target with an explicit log message.
+Production publication follows the manual rollout above. Keep Git-triggered production deployments
+disabled in Render and Vercel so a push cannot publish code before a required database migration.
+Confirm the live service settings before the rollout. [Render deploy settings](https://render.com/docs/deploys#configuring-auto-deploys) · [Vercel Git configuration](https://vercel.com/docs/project-configuration/git-configuration)
 
 ## Security Notes
 

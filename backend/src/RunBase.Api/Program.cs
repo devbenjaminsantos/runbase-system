@@ -5,9 +5,11 @@ using System.Text.Encodings.Web;
 using System.Text.Json.Serialization;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.IdentityModel.Tokens;
+using RunBase.Api.Health;
 using RunBase.Application;
 using RunBase.Application.Auth;
 using RunBase.Application.Clients;
@@ -41,6 +43,8 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 });
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
+builder.Services.AddHealthChecks()
+    .AddCheck<PostgreSqlReadinessCheck>("postgresql", timeout: TimeSpan.FromSeconds(3));
 var allowedFrontendOrigins = builder.Configuration
     .GetSection("Frontend:AllowedOrigins")
     .Get<string[]>() ?? new[]
@@ -223,6 +227,16 @@ app.MapGet("/health", (IHealthStatusService healthStatusService) =>
 })
 .WithName("GetHealth")
 .WithSummary("Returns the current API health status.");
+
+var releaseCommit = builder.Configuration["RENDER_GIT_COMMIT"];
+app.MapHealthChecks("/health/ready", new HealthCheckOptions
+{
+    ResponseWriter = (context, report) => context.Response.WriteAsJsonAsync(new
+    {
+        status = report.Status.ToString(),
+        commit = releaseCommit
+    })
+});
 
 app.MapGet("/", () =>
 {
@@ -880,15 +894,6 @@ static void ValidateProductionConfiguration(
         Encoding.UTF8.GetByteCount(jwtOptions.SigningKey) < 32)
     {
         throw new InvalidOperationException("Auth:Jwt:SigningKey must be a production secret with at least 256 bits.");
-    }
-
-    var sensitiveDataKey = configuration
-        .GetSection(SensitiveDataProtectionOptions.SectionName)
-        .Get<SensitiveDataProtectionOptions>()?.Key;
-
-    if (string.IsNullOrWhiteSpace(sensitiveDataKey))
-    {
-        throw new InvalidOperationException("Security:SensitiveData:Key must be configured outside development.");
     }
 
     var setupKey = configuration["Auth:Bootstrap:SetupKey"];

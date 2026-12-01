@@ -42,7 +42,7 @@ Executar somente os testes PostgreSQL (requer Docker ativo):
 
 ```bash
 cd backend
-dotnet test RunBase.slnx --filter FullyQualifiedName~PostgreSqlPersistenceTests
+dotnet test RunBase.slnx --filter FullyQualifiedName~RunBase.Application.Tests.Persistence
 ```
 
 Gerar cobertura do backend:
@@ -97,6 +97,9 @@ O Playwright inicia automaticamente:
 - frontend Next.js em `http://localhost:3000`;
 - repositorios em memoria do ambiente `Development`.
 
+No CI, o Playwright usa `next start` com um build de producao apontado para a API local.
+Localmente, usa o servidor de desenvolvimento por padrao.
+
 As portas `3000` e `5140` devem estar livres. A configuracao nao reutiliza servidores existentes para impedir que os testes escrevam em uma API ou banco iniciados manualmente.
 
 Executar os fluxos E2E:
@@ -150,11 +153,13 @@ O workflow executa:
 
 1. Restore, build e xUnit do backend, incluindo PostgreSQL descartavel via Docker.
 2. Instalacao, Vitest e build do frontend.
-3. Build da imagem Docker da API.
-4. API e frontend locais com Playwright no Chromium.
-5. Deploy hooks somente quando todas as validacoes necessarias passam em `main`.
+3. Build e teste da imagem Docker da API com PostgreSQL descartavel. O teste confirma liveness
+   com o banco vazio, prontidao HTTP 503 antes das migrations e prontidao HTTP 200 depois.
+4. API local e build de producao do frontend com Playwright no Chromium.
 
 O relatorio HTML do Playwright e enviado como artifact por sete dias. Nenhum teste do CI usa connection string, senha ou token de producao.
+
+A publicacao em producao segue o procedimento manual. [Guia de deploy](./CLOUD_DEPLOYMENT.md)
 
 ## Regras para Novos Testes
 

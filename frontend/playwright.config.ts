@@ -2,6 +2,7 @@ import { defineConfig, devices } from "@playwright/test";
 
 const frontendUrl = "http://127.0.0.1:3000";
 const apiUrl = "http://127.0.0.1:5140";
+const useProductionBuild = process.env.RUNBASE_E2E_PRODUCTION_BUILD === "true";
 const localOperaExecutable = "/Applications/Opera.app/Contents/MacOS/Opera";
 const useLocalOpera = process.platform === "darwin" && !process.env.CI;
 
@@ -49,7 +50,9 @@ export default defineConfig({
       url: `${apiUrl}/health`
     },
     {
-      command: "npm run dev -- --hostname 127.0.0.1 --port 3000",
+      command: useProductionBuild
+        ? "npm run start -- --hostname 127.0.0.1 --port 3000"
+        : "npm run dev -- --hostname 127.0.0.1 --port 3000",
       env: {
         NEXT_PUBLIC_API_BASE_URL: apiUrl
       },

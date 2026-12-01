@@ -6,4 +6,5 @@ services:
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /health
+    autoDeployTrigger: 'off'
     plan: free

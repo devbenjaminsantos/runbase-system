@@ -53,8 +53,13 @@ public static class DependencyInjection
 
         services.Configure<BootstrapOptions>(configuration.GetSection(BootstrapOptions.SectionName));
         services.Configure<JwtOptions>(configuration.GetSection(JwtOptions.SectionName));
-        services.Configure<SensitiveDataProtectionOptions>(
-            configuration.GetSection(SensitiveDataProtectionOptions.SectionName));
+        var requiresPersistentKey = !string.IsNullOrWhiteSpace(connectionString);
+        services.AddOptions<SensitiveDataProtectionOptions>()
+            .Bind(configuration.GetSection(SensitiveDataProtectionOptions.SectionName))
+            .Validate(
+                options => options.HasValidKey(requiresPersistentKey),
+                "Security:SensitiveData:Key must be a Base64-encoded 32-byte key when configured or when PostgreSQL is used.")
+            .ValidateOnStart();
         services.AddSingleton<IPasswordHasher, Pbkdf2PasswordHasher>();
         services.AddSingleton<ISetupKeyValidator, ConfiguredSetupKeyValidator>();
         services.AddSingleton<ISensitiveDataProtector, AesGcmSensitiveDataProtector>();

@@ -9,7 +9,7 @@ The current direction is a modern product foundation with:
 - Neon Postgres for persistence
 - JWT, refresh tokens, and role-based access control
 - Containerized API deployment and Vercel for frontend hosting
-- GitHub Actions for CI/CD
+- GitHub Actions for CI and a manual production rollout
 
 The original Olympus Admin prototype was removed after the RunBase foundation became the active product base.
 
@@ -22,9 +22,9 @@ The new RunBase foundation currently includes:
 - ASP.NET Core Web API under `backend/`
 - Layered solution with `Api`, `Application`, `Domain`, and `Infrastructure`
 - Interactive API documentation with Scalar
-- Health endpoint at `/health`
+- Liveness at `/health` and database readiness at `/health/ready`
 - Basic JWT login at `/api/auth/login`
-- Refresh token rotation at `/api/auth/refresh`
+- Refresh token rotation at `/api/auth/refresh`, with only token hashes stored by the API
 - Protected current-user endpoint at `/api/auth/me`
 - Initial xUnit test project
 - Next.js frontend under `frontend/`
@@ -71,12 +71,13 @@ Backend container build:
 ```bash
 cd backend
 docker build -t runbase-api:local .
-docker run --rm -p 8080:8080 runbase-api:local
+docker run --rm -p 8080:8080 -e ASPNETCORE_ENVIRONMENT=Development runbase-api:local
 ```
 
 Local endpoints:
 
-- API health: `http://localhost:5140/health`
+- API liveness: `http://localhost:5140/health`
+- API readiness: `http://localhost:5140/health/ready`
 - Initial account status: `GET http://localhost:5140/api/auth/setup`
 - Initial account creation: `POST http://localhost:5140/api/auth/setup`
 - Auth login: `POST http://localhost:5140/api/auth/login`
@@ -94,6 +95,11 @@ Auth__Bootstrap__SetupKey
 Security__SensitiveData__Key
 ```
 
+Any PostgreSQL-backed instance also requires a stable Base64-encoded 32-byte encryption
+key, including instances running in Development. Apply migrations before using a new
+database. See the [cloud deployment guide](./docs/CLOUD_DEPLOYMENT.md) for production
+configuration, migration and recovery steps.
+
 ## Security Follow-ups
 
 The current frontend stores the authenticated session in `localStorage`. This is a known security limitation: the UI does not render unsafe HTML and the API avoids exposing tokens in URLs, but an XSS vulnerability could still expose the session.
@@ -102,7 +108,6 @@ Planned improvements:
 
 - Move refresh token handling to a `HttpOnly`, `Secure`, `SameSite` cookie.
 - Keep only short-lived access tokens in frontend memory where possible.
-- Store refresh tokens as hashes in the database instead of storing raw token values.
 - Revalidate the authentication flow after deployment and every HTTPS/CORS configuration change.
 
 ## Documentation
