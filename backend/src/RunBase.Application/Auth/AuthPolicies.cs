@@ -4,6 +4,7 @@ namespace RunBase.Application.Auth;
 
 public static class AuthPolicies
 {
+    public const string SessionVersionClaim = "session_version";
     public const string ManageUsers = "RunBase.Users.Manage";
     public const string ViewClients = "RunBase.Clients.View";
     public const string ManageClients = "RunBase.Clients.Manage";

@@ -10,16 +10,18 @@ public sealed class User
         UserRole role,
         UserStatus status,
         DateTimeOffset createdAt,
-        DateTimeOffset updatedAt)
+        DateTimeOffset updatedAt,
+        Guid sessionVersion = default)
     {
         Id = id;
         Name = name;
-        Email = email;
+        Email = email.Trim();
         PasswordHash = passwordHash;
         Role = role;
         Status = status;
         CreatedAt = createdAt;
         UpdatedAt = updatedAt;
+        SessionVersion = sessionVersion;
     }
 
     public Guid Id { get; }
@@ -38,6 +40,8 @@ public sealed class User
 
     public DateTimeOffset UpdatedAt { get; private set; }
 
+    public Guid SessionVersion { get; private set; }
+
     public bool CanAuthenticate => Status == UserStatus.Active;
 
     public void Update(
@@ -47,8 +51,13 @@ public sealed class User
         UserStatus status,
         DateTimeOffset updatedAt)
     {
+        if (Role != role || Status != status)
+        {
+            SessionVersion = Guid.NewGuid();
+        }
+
         Name = name;
-        Email = email;
+        Email = email.Trim();
         Role = role;
         Status = status;
         UpdatedAt = updatedAt;

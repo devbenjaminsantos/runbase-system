@@ -4,6 +4,10 @@ namespace RunBase.Application.Auth;
 
 public interface IUserRepository
 {
+    Task<T> ExecuteWriteAsync<T>(
+        Func<CancellationToken, Task<T>> operation,
+        CancellationToken cancellationToken = default);
+
     Task<bool> IsInitialSetupRequiredAsync(
         CancellationToken cancellationToken = default);
 

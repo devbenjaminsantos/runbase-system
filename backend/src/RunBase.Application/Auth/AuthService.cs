@@ -88,8 +88,8 @@ public sealed class AuthService : IAuthService
         RefreshTokenRequest request,
         CancellationToken cancellationToken = default)
     {
-        var storedRefreshToken = await _refreshTokens.GetByValueAsync(
-            request.RefreshToken,
+        var storedRefreshToken = await _refreshTokens.GetByHashAsync(
+            RefreshTokenHash.Compute(request.RefreshToken),
             cancellationToken);
 
         if (storedRefreshToken is null || !storedRefreshToken.IsActive(DateTimeOffset.UtcNow))
@@ -109,14 +109,21 @@ public sealed class AuthService : IAuthService
             return AuthResult<AuthTokenResponse>.Failure(AuthError.InactiveUser);
         }
 
-        await _refreshTokens.RevokeAsync(
-            storedRefreshToken,
-            DateTimeOffset.UtcNow,
-            cancellationToken);
+        if (storedRefreshToken.SessionVersion != user.SessionVersion)
+        {
+            return AuthResult<AuthTokenResponse>.Failure(AuthError.InvalidRefreshToken);
+        }
 
         var accessToken = _accessTokenService.Create(user);
         var nextRefreshToken = _refreshTokenService.Create(user);
-        await _refreshTokens.SaveAsync(nextRefreshToken, cancellationToken);
+        if (!await _refreshTokens.TryRotateAsync(
+            storedRefreshToken,
+            nextRefreshToken.StoredToken,
+            DateTimeOffset.UtcNow,
+            cancellationToken))
+        {
+            return AuthResult<AuthTokenResponse>.Failure(AuthError.InvalidRefreshToken);
+        }
 
         return AuthResult<AuthTokenResponse>.Success(ToTokenResponse(
             user,
@@ -128,8 +135,8 @@ public sealed class AuthService : IAuthService
         LogoutRequest request,
         CancellationToken cancellationToken = default)
     {
-        var storedRefreshToken = await _refreshTokens.GetByValueAsync(
-            request.RefreshToken,
+        var storedRefreshToken = await _refreshTokens.GetByHashAsync(
+            RefreshTokenHash.Compute(request.RefreshToken),
             cancellationToken);
 
         if (storedRefreshToken is null || !storedRefreshToken.IsActive(DateTimeOffset.UtcNow))
@@ -137,12 +144,14 @@ public sealed class AuthService : IAuthService
             return AuthResult<bool>.Failure(AuthError.InvalidRefreshToken);
         }
 
-        await _refreshTokens.RevokeAsync(
+        var revoked = await _refreshTokens.TryRevokeAsync(
             storedRefreshToken,
             DateTimeOffset.UtcNow,
             cancellationToken);
 
-        return AuthResult<bool>.Success(true);
+        return revoked
+            ? AuthResult<bool>.Success(true)
+            : AuthResult<bool>.Failure(AuthError.InvalidRefreshToken);
     }
 
     public async Task<AuthResult<UserProfileResponse>> GetCurrentUserAsync(
@@ -175,7 +184,7 @@ public sealed class AuthService : IAuthService
     {
         var accessToken = _accessTokenService.Create(user);
         var refreshToken = _refreshTokenService.Create(user);
-        await _refreshTokens.SaveAsync(refreshToken, cancellationToken);
+        await _refreshTokens.SaveAsync(refreshToken.StoredToken, cancellationToken);
 
         return ToTokenResponse(user, accessToken, refreshToken);
     }
@@ -183,7 +192,7 @@ public sealed class AuthService : IAuthService
     private static AuthTokenResponse ToTokenResponse(
         User user,
         AccessToken accessToken,
-        RefreshToken refreshToken)
+        IssuedRefreshToken refreshToken)
     {
         return new AuthTokenResponse(
             accessToken.Value,

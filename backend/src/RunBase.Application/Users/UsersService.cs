@@ -38,90 +38,93 @@ public sealed class UsersService : IUsersService
             : UserResult<UserResponse>.Success(ToResponse(user));
     }
 
-    public async Task<UserResult<UserResponse>> CreateAsync(
+    public Task<UserResult<UserResponse>> CreateAsync(
         CreateUserRequest request,
         CancellationToken cancellationToken = default)
-    {
-        if (await _users.EmailExistsAsync(request.Email, cancellationToken: cancellationToken))
+        => _users.ExecuteWriteAsync(async token =>
         {
-            return UserResult<UserResponse>.Failure(UserError.EmailAlreadyExists);
-        }
+            if (await _users.EmailExistsAsync(request.Email, cancellationToken: token))
+            {
+                return UserResult<UserResponse>.Failure(UserError.EmailAlreadyExists);
+            }
 
-        var now = DateTimeOffset.UtcNow;
-        var user = new User(
-            Guid.NewGuid(),
-            request.Name,
-            request.Email,
-            _passwordHasher.Hash(request.Password),
-            request.Role,
-            request.Status,
-            now,
-            now);
+            var now = DateTimeOffset.UtcNow;
+            var user = new User(
+                Guid.NewGuid(),
+                request.Name,
+                request.Email,
+                _passwordHasher.Hash(request.Password),
+                request.Role,
+                request.Status,
+                now,
+                now);
 
-        await _users.SaveAsync(user, cancellationToken);
+            await _users.SaveAsync(user, token);
 
-        return UserResult<UserResponse>.Success(ToResponse(user));
-    }
+            return UserResult<UserResponse>.Success(ToResponse(user));
+        }, cancellationToken);
 
-    public async Task<UserResult<UserResponse>> UpdateAsync(
+    public Task<UserResult<UserResponse>> UpdateAsync(
         Guid id,
         UpdateUserRequest request,
         CancellationToken cancellationToken = default)
-    {
-        var user = await _users.GetByIdAsync(id, cancellationToken);
-
-        if (user is null)
+        => _users.ExecuteWriteAsync(async token =>
         {
-            return UserResult<UserResponse>.Failure(UserError.NotFound);
-        }
+            var user = await _users.GetByIdAsync(id, token);
 
-        if (await _users.EmailExistsAsync(request.Email, id, cancellationToken))
-        {
-            return UserResult<UserResponse>.Failure(UserError.EmailAlreadyExists);
-        }
+            if (user is null)
+            {
+                return UserResult<UserResponse>.Failure(UserError.NotFound);
+            }
 
-        if (user.Role == UserRole.Admin &&
-            user.Status == UserStatus.Active &&
-            (request.Role != UserRole.Admin || request.Status != UserStatus.Active) &&
-            !await HasAnotherActiveAdminAsync(user.Id, cancellationToken))
-        {
-            return UserResult<UserResponse>.Failure(UserError.LastActiveAdminRequired);
-        }
+            if (await _users.EmailExistsAsync(request.Email, id, token))
+            {
+                return UserResult<UserResponse>.Failure(UserError.EmailAlreadyExists);
+            }
 
-        user.Update(
-            request.Name,
-            request.Email,
-            request.Role,
-            request.Status,
-            DateTimeOffset.UtcNow);
+            if (user.Role == UserRole.Admin &&
+                user.Status == UserStatus.Active &&
+                (request.Role != UserRole.Admin || request.Status != UserStatus.Active) &&
+                !await HasAnotherActiveAdminAsync(user.Id, token))
+            {
+                return UserResult<UserResponse>.Failure(UserError.LastActiveAdminRequired);
+            }
 
-        await _users.SaveAsync(user, cancellationToken);
+            user.Update(
+                request.Name,
+                request.Email,
+                request.Role,
+                request.Status,
+                DateTimeOffset.UtcNow);
 
-        return UserResult<UserResponse>.Success(ToResponse(user));
-    }
+            await _users.SaveAsync(user, token);
 
-    public async Task<UserResult<bool>> DeleteAsync(
+            return UserResult<UserResponse>.Success(ToResponse(user));
+        }, cancellationToken);
+
+    public Task<UserResult<bool>> DeleteAsync(
         Guid id,
         CancellationToken cancellationToken = default)
-    {
-        var user = await _users.GetByIdAsync(id, cancellationToken);
-
-        if (user is null)
+        => _users.ExecuteWriteAsync(async token =>
         {
-            return UserResult<bool>.Failure(UserError.NotFound);
-        }
+            var user = await _users.GetByIdAsync(id, token);
 
-        if (user.Role == UserRole.Admin &&
-            user.Status == UserStatus.Active &&
-            !await HasAnotherActiveAdminAsync(user.Id, cancellationToken))
-        {
-            return UserResult<bool>.Failure(UserError.LastActiveAdminRequired);
-        }
+            if (user is null)
+            {
+                return UserResult<bool>.Failure(UserError.NotFound);
+            }
 
-        await _users.DeleteAsync(user, cancellationToken);
+            if (user.Role == UserRole.Admin &&
+                user.Status == UserStatus.Active &&
+                !await HasAnotherActiveAdminAsync(user.Id, token))
+            {
+                return UserResult<bool>.Failure(UserError.LastActiveAdminRequired);
+            }
 
-        return UserResult<bool>.Success(true);
-    }
+            await _users.DeleteAsync(user, token);
+
+            return UserResult<bool>.Success(true);
+        }, cancellationToken);
 
     private async Task<bool> HasAnotherActiveAdminAsync(
         Guid userId,

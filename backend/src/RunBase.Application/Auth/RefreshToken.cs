@@ -3,22 +3,26 @@ namespace RunBase.Application.Auth;
 public sealed class RefreshToken
 {
     public RefreshToken(
-        string value,
+        string tokenHash,
         Guid userId,
         DateTimeOffset expiresAtUtc,
         DateTimeOffset createdAtUtc,
-        DateTimeOffset? revokedAtUtc = null)
+        DateTimeOffset? revokedAtUtc = null,
+        Guid sessionVersion = default)
     {
-        Value = value;
+        TokenHash = tokenHash;
         UserId = userId;
         ExpiresAtUtc = expiresAtUtc;
         CreatedAtUtc = createdAtUtc;
         RevokedAtUtc = revokedAtUtc;
+        SessionVersion = sessionVersion;
     }
 
-    public string Value { get; }
+    public string TokenHash { get; }
 
     public Guid UserId { get; }
+
+    public Guid SessionVersion { get; }
 
     public DateTimeOffset ExpiresAtUtc { get; }
 

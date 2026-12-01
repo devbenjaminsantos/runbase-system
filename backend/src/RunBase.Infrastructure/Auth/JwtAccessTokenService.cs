@@ -28,7 +28,8 @@ public sealed class JwtAccessTokenService : IAccessTokenService
         {
             new(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
             new(ClaimTypes.NameIdentifier, user.Id.ToString()),
-            new(ClaimTypes.Role, user.Role.ToString())
+            new(ClaimTypes.Role, user.Role.ToString()),
+            new(AuthPolicies.SessionVersionClaim, user.SessionVersion.ToString())
         };
 
         var token = new JwtSecurityToken(

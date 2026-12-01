@@ -53,12 +53,17 @@ public sealed class RunBaseDbContext : DbContext
             entity.HasKey(user => user.Id);
             entity.Property(user => user.Name).HasMaxLength(120).IsRequired();
             entity.Property(user => user.Email).HasMaxLength(254).IsRequired();
-            entity.HasIndex(user => user.Email).IsUnique();
+            entity.Property<string>("NormalizedEmail")
+                .HasMaxLength(254)
+                .IsRequired()
+                .HasComputedColumnSql("upper(btrim(\"Email\"))", stored: true);
+            entity.HasIndex("NormalizedEmail").IsUnique();
             entity.Property(user => user.PasswordHash).HasMaxLength(512).IsRequired();
             entity.Property(user => user.Role).HasConversion<string>().HasMaxLength(32).IsRequired();
             entity.Property(user => user.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
             entity.Property(user => user.CreatedAt).IsRequired();
             entity.Property(user => user.UpdatedAt).IsRequired();
+            entity.Property(user => user.SessionVersion).IsRequired();
         });
     }
 
@@ -67,13 +72,14 @@ public sealed class RunBaseDbContext : DbContext
         modelBuilder.Entity<RefreshToken>(entity =>
         {
             entity.ToTable("refresh_tokens");
-            entity.HasKey(refreshToken => refreshToken.Value);
-            entity.Property(refreshToken => refreshToken.Value).HasMaxLength(256).IsRequired();
+            entity.HasKey(refreshToken => refreshToken.TokenHash);
+            entity.Property(refreshToken => refreshToken.TokenHash).HasMaxLength(64).IsRequired();
             entity.Property(refreshToken => refreshToken.UserId).IsRequired();
+            entity.Property(refreshToken => refreshToken.SessionVersion).IsRequired();
             entity.HasIndex(refreshToken => refreshToken.UserId);
             entity.Property(refreshToken => refreshToken.ExpiresAtUtc).IsRequired();
             entity.Property(refreshToken => refreshToken.CreatedAtUtc).IsRequired();
-            entity.Property(refreshToken => refreshToken.RevokedAtUtc);
+            entity.Property(refreshToken => refreshToken.RevokedAtUtc).IsConcurrencyToken();
         });
     }
 

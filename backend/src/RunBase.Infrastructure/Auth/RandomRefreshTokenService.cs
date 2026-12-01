@@ -14,15 +14,17 @@ public sealed class RandomRefreshTokenService : IRefreshTokenService
         _options = options.Value;
     }
 
-    public RefreshToken Create(User user)
+    public IssuedRefreshToken Create(User user)
     {
         var now = DateTimeOffset.UtcNow;
         var value = Convert.ToBase64String(RandomNumberGenerator.GetBytes(64));
 
-        return new RefreshToken(
-            value,
+        var storedToken = new RefreshToken(
+            RefreshTokenHash.Compute(value),
             user.Id,
             now.AddDays(_options.RefreshTokenDays),
-            now);
+            now,
+            sessionVersion: user.SessionVersion);
+        return new IssuedRefreshToken(value, storedToken);
     }
 }

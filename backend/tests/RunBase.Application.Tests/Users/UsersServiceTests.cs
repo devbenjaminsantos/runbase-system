@@ -127,6 +127,13 @@ public sealed class UsersServiceTests
     {
         private readonly Dictionary<Guid, User> _users;
 
+        public Task<T> ExecuteWriteAsync<T>(
+            Func<CancellationToken, Task<T>> operation,
+            CancellationToken cancellationToken = default)
+        {
+            return operation(cancellationToken);
+        }
+
         public FakeUserRepository(IReadOnlyList<User> users)
         {
             _users = users.ToDictionary(user => user.Id);

@@ -15,6 +15,27 @@ public sealed class EfUserRepository : IUserRepository
         _dbContext = dbContext;
     }
 
+    public async Task<T> ExecuteWriteAsync<T>(
+        Func<CancellationToken, Task<T>> operation,
+        CancellationToken cancellationToken = default)
+    {
+        var executionStrategy = _dbContext.Database.CreateExecutionStrategy();
+
+        return await executionStrategy.ExecuteAsync(async token =>
+        {
+            _dbContext.ChangeTracker.Clear();
+            await using var transaction = await _dbContext.Database.BeginTransactionAsync(
+                IsolationLevel.ReadCommitted, token);
+            // Privileged user writes are infrequent. Serialize them before checking account invariants.
+            await _dbContext.Database.ExecuteSqlAsync(
+                $"LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE",
+                token);
+            var result = await operation(token);
+            await transaction.CommitAsync(token);
+            return result;
+        }, cancellationToken);
+    }
+
     public async Task<bool> IsInitialSetupRequiredAsync(
         CancellationToken cancellationToken = default)
     {
@@ -25,7 +46,7 @@ public sealed class EfUserRepository : IUserRepository
             .AsNoTracking()
             .AnyAsync(
                 user => user.Id == LegacySeedAdmin.Id &&
-                    user.Email.ToUpper() == LegacySeedAdmin.NormalizedEmail,
+                    EF.Property<string>(user, "NormalizedEmail") == LegacySeedAdmin.NormalizedEmail,
                 cancellationToken);
 
         return !hasUsers || hasLegacySeed;
@@ -35,21 +56,15 @@ public sealed class EfUserRepository : IUserRepository
         User user,
         CancellationToken cancellationToken = default)
     {
-        var executionStrategy = _dbContext.Database.CreateExecutionStrategy();
-
-        return await executionStrategy.ExecuteAsync(async () =>
+        return await ExecuteWriteAsync(async token =>
         {
-            _dbContext.ChangeTracker.Clear();
-            await using var transaction = await _dbContext.Database.BeginTransactionAsync(
-                IsolationLevel.Serializable,
-                cancellationToken);
-            var hasUsers = await _dbContext.Users.AnyAsync(cancellationToken);
+            var hasUsers = await _dbContext.Users.AnyAsync(token);
             var legacySeed = await _dbContext.Users.FirstOrDefaultAsync(
                 existingUser => existingUser.Id == LegacySeedAdmin.Id &&
-                    existingUser.Email.ToUpper() == LegacySeedAdmin.NormalizedEmail,
-                cancellationToken);
+                    EF.Property<string>(existingUser, "NormalizedEmail") == LegacySeedAdmin.NormalizedEmail,
+                token);
 
-            if (hasUsers && legacySeed is null)
+            if (hasUsers && (legacySeed is null || await EmailExistsAsync(user.Email, legacySeed.Id, token)))
             {
                 return false;
             }
@@ -57,14 +72,15 @@ public sealed class EfUserRepository : IUserRepository
             if (legacySeed is not null)
             {
                 _dbContext.Users.Remove(legacySeed);
+                // The initial account may reuse the legacy email. Free it before inserting.
+                await _dbContext.SaveChangesAsync(token);
             }
 
-            await _dbContext.Users.AddAsync(user, cancellationToken);
-            await _dbContext.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            _dbContext.Users.Add(user);
+            await _dbContext.SaveChangesAsync(token);
 
             return true;
-        });
+        }, cancellationToken);
     }
 
     public async Task<IReadOnlyList<User>> ListAsync(
@@ -79,10 +95,11 @@ public sealed class EfUserRepository : IUserRepository
         string email,
         CancellationToken cancellationToken = default)
     {
-        var normalizedEmail = NormalizeEmail(email);
+        var trimmedEmail = email.Trim();
 
         return await _dbContext.Users.FirstOrDefaultAsync(
-            user => user.Email.ToUpper() == normalizedEmail,
+            user => EF.Property<string>(user, "NormalizedEmail") ==
+                EF.Functions.Collate(trimmedEmail, "default").ToUpper(),
             cancellationToken);
     }
 
@@ -100,12 +117,13 @@ public sealed class EfUserRepository : IUserRepository
         Guid? exceptUserId = null,
         CancellationToken cancellationToken = default)
     {
-        var normalizedEmail = NormalizeEmail(email);
+        var trimmedEmail = email.Trim();
 
         return await _dbContext.Users.AnyAsync(
             user =>
                 (!exceptUserId.HasValue || user.Id != exceptUserId.Value) &&
-                user.Email.ToUpper() == normalizedEmail,
+                EF.Property<string>(user, "NormalizedEmail") ==
+                    EF.Functions.Collate(trimmedEmail, "default").ToUpper(),
             cancellationToken);
     }
 
@@ -145,8 +163,4 @@ public sealed class EfUserRepository : IUserRepository
         await _dbContext.SaveChangesAsync(cancellationToken);
     }
 
-    private static string NormalizeEmail(string email)
-    {
-        return email.Trim().ToUpperInvariant();
-    }
 }

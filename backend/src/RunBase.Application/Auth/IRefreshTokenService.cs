@@ -4,5 +4,5 @@ namespace RunBase.Application.Auth;
 
 public interface IRefreshTokenService
 {
-    RefreshToken Create(User user);
+    IssuedRefreshToken Create(User user);
 }

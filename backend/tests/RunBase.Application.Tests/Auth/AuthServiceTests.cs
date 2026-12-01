@@ -1,5 +1,6 @@
 using RunBase.Application.Auth;
 using RunBase.Domain.Users;
+using RunBase.Infrastructure.Auth;
 
 namespace RunBase.Application.Tests.Auth;
 
@@ -112,7 +113,7 @@ public sealed class AuthServiceTests
     [Fact]
     public async Task RefreshAsync_WithValidRefreshToken_ReturnsNewTokenPair()
     {
-        var refreshTokens = new FakeRefreshTokenRepository();
+        var refreshTokens = new InMemoryRefreshTokenRepository();
         var service = CreateService(refreshTokens: refreshTokens);
         var login = await service.LoginAsync(new LoginRequest("admin@runbase.local", "Admin123!"));
 
@@ -127,7 +128,7 @@ public sealed class AuthServiceTests
     [Fact]
     public async Task RefreshAsync_WhenRefreshTokenIsReused_ReturnsInvalidRefreshToken()
     {
-        var refreshTokens = new FakeRefreshTokenRepository();
+        var refreshTokens = new InMemoryRefreshTokenRepository();
         var service = CreateService(refreshTokens: refreshTokens);
         var login = await service.LoginAsync(new LoginRequest("admin@runbase.local", "Admin123!"));
 
@@ -141,10 +142,10 @@ public sealed class AuthServiceTests
     [Fact]
     public async Task RefreshAsync_WithExpiredRefreshToken_ReturnsInvalidRefreshToken()
     {
-        var refreshTokens = new FakeRefreshTokenRepository();
+        var refreshTokens = new InMemoryRefreshTokenRepository();
         var service = CreateService(refreshTokens: refreshTokens);
         await refreshTokens.SaveAsync(new RefreshToken(
-            "expired-refresh-token",
+            RefreshTokenHash.Compute("expired-refresh-token"),
             ActiveUserId,
             DateTimeOffset.UtcNow.AddMinutes(-1),
             DateTimeOffset.UtcNow.AddDays(-7)));
@@ -158,10 +159,10 @@ public sealed class AuthServiceTests
     [Fact]
     public async Task RefreshAsync_WithRevokedRefreshToken_ReturnsInvalidRefreshToken()
     {
-        var refreshTokens = new FakeRefreshTokenRepository();
+        var refreshTokens = new InMemoryRefreshTokenRepository();
         var service = CreateService(refreshTokens: refreshTokens);
         await refreshTokens.SaveAsync(new RefreshToken(
-            "revoked-refresh-token",
+            RefreshTokenHash.Compute("revoked-refresh-token"),
             ActiveUserId,
             DateTimeOffset.UtcNow.AddDays(7),
             DateTimeOffset.UtcNow.AddMinutes(-1),
@@ -176,7 +177,7 @@ public sealed class AuthServiceTests
     [Fact]
     public async Task LogoutAsync_WithValidRefreshToken_RevokesRefreshToken()
     {
-        var refreshTokens = new FakeRefreshTokenRepository();
+        var refreshTokens = new InMemoryRefreshTokenRepository();
         var service = CreateService(refreshTokens: refreshTokens);
         var login = await service.LoginAsync(new LoginRequest("admin@runbase.local", "Admin123!"));
 
@@ -200,7 +201,7 @@ public sealed class AuthServiceTests
     }
 
     private static AuthService CreateService(
-        FakeRefreshTokenRepository? refreshTokens = null,
+        InMemoryRefreshTokenRepository? refreshTokens = null,
         bool includeAdmin = true,
         params User[] extraUsers)
     {
@@ -219,7 +220,7 @@ public sealed class AuthServiceTests
             new FakeSetupKeyValidator(),
             new FakeAccessTokenService(),
             new FakeRefreshTokenService(),
-            refreshTokens ?? new FakeRefreshTokenRepository());
+            refreshTokens ?? new InMemoryRefreshTokenRepository());
     }
 
     private static User CreateUser(Guid id, string email, UserStatus status)
@@ -241,6 +242,13 @@ public sealed class AuthServiceTests
     {
         private readonly Dictionary<Guid, User> _users;
         private readonly object _initialSetupLock = new();
+
+        public Task<T> ExecuteWriteAsync<T>(
+            Func<CancellationToken, Task<T>> operation,
+            CancellationToken cancellationToken = default)
+        {
+            return operation(cancellationToken);
+        }
 
         public FakeUserRepository(IReadOnlyList<User> users)
         {
@@ -347,49 +355,17 @@ public sealed class AuthServiceTests
     {
         private int _sequence;
 
-        public RefreshToken Create(User user)
+        public IssuedRefreshToken Create(User user)
         {
-            _sequence += 1;
-
-            return new RefreshToken(
-                $"test-refresh-token-{_sequence}",
+            var tokenValue = $"test-refresh-token-{Interlocked.Increment(ref _sequence)}";
+            var now = DateTimeOffset.UtcNow;
+            var storedToken = new RefreshToken(
+                RefreshTokenHash.Compute(tokenValue),
                 user.Id,
-                DateTimeOffset.UtcNow.AddDays(7),
-                DateTimeOffset.UtcNow);
-        }
-    }
-
-    private sealed class FakeRefreshTokenRepository : IRefreshTokenRepository
-    {
-        private readonly Dictionary<string, RefreshToken> _refreshTokens = new();
-
-        public Task SaveAsync(
-            RefreshToken refreshToken,
-            CancellationToken cancellationToken = default)
-        {
-            _refreshTokens[refreshToken.Value] = refreshToken;
-
-            return Task.CompletedTask;
-        }
-
-        public Task<RefreshToken?> GetByValueAsync(
-            string value,
-            CancellationToken cancellationToken = default)
-        {
-            _refreshTokens.TryGetValue(value, out var refreshToken);
-
-            return Task.FromResult(refreshToken);
-        }
-
-        public Task RevokeAsync(
-            RefreshToken refreshToken,
-            DateTimeOffset revokedAtUtc,
-            CancellationToken cancellationToken = default)
-        {
-            refreshToken.Revoke(revokedAtUtc);
-            _refreshTokens[refreshToken.Value] = refreshToken;
-
-            return Task.CompletedTask;
+                now.AddDays(7),
+                now,
+                sessionVersion: user.SessionVersion);
+            return new IssuedRefreshToken(tokenValue, storedToken);
         }
     }
 }

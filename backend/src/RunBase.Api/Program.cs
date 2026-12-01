@@ -97,9 +97,13 @@ builder.Services
                 if (user is null ||
                     !user.CanAuthenticate ||
                     !string.Equals(tokenRole, user.Role.ToString(), StringComparison.Ordinal))
+                var sessionVersion = context.Principal?.FindFirstValue(AuthPolicies.SessionVersionClaim);
                 {
                     context.Fail("User session is no longer valid.");
                 }
+                    (sessionVersion is null
+                        ? user.SessionVersion != Guid.Empty
+                        : !Guid.TryParse(sessionVersion, out var version) || version != user.SessionVersion) ||
             }
         };
     });
