@@ -1,12 +1,14 @@
 using System.Collections.Concurrent;
+using RunBase.Application;
 using RunBase.Application.Clients;
+using RunBase.Application.Notifications;
 using RunBase.Application.Security;
 using RunBase.Domain;
 using RunBase.Domain.Clients;
 
 namespace RunBase.Infrastructure.Clients;
 
-public sealed class InMemoryClientRepository : IClientRepository
+public sealed class InMemoryClientRepository : IClientRepository, INotificationAudienceReader
 {
     private readonly ConcurrentDictionary<Guid, StoredClient> _clients = new();
     private readonly ISensitiveDataProtector _sensitiveDataProtector;
@@ -24,6 +26,24 @@ public sealed class InMemoryClientRepository : IClientRepository
             .ToList();
 
         return Task.FromResult<IReadOnlyList<Client>>(clients);
+    }
+
+    Task<IReadOnlyList<NotificationAudienceCounts>> INotificationAudienceReader.ReadAsync(
+        DateOnly today,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var lastUpcomingDay = today.AddDays(BillingCalendar.UpcomingDays);
+        var counts = _clients.Values
+            .Where(client => client.Status == ClientStatus.Active)
+            .GroupBy(client => client.PlanStage)
+            .Select(group => new NotificationAudienceCounts(
+                group.Key,
+                group.Count(),
+                group.Count(client => client.NextBillingAt >= today && client.NextBillingAt <= lastUpcomingDay),
+                group.Count(client => client.NextBillingAt < today)))
+            .ToArray();
+        return Task.FromResult<IReadOnlyList<NotificationAudienceCounts>>(counts);
     }
 
     public Task<Client?> GetByIdAsync(
@@ -102,7 +122,7 @@ public sealed class InMemoryClientRepository : IClientRepository
         ClientStatus Status,
         Domain.Plans.PlanStage PlanStage,
         DataSource DataSource,
-        DateTimeOffset? NextBillingAt,
+        DateOnly? NextBillingAt,
         DateTimeOffset CreatedAt,
         DateTimeOffset UpdatedAt);
 }

@@ -12,4 +12,4 @@ public sealed record UpdateClientRequest(
     ClientStatus Status,
     PlanStage PlanStage,
     DataSource DataSource,
-    DateTimeOffset? NextBillingAt);
+    DateOnly? NextBillingAt);

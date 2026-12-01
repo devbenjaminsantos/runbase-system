@@ -289,7 +289,7 @@ public sealed class ApiIntegrationTests
 
         var getResponse = await client.GetAsync($"/api/clients/{created.Id}");
         var fetched = await ReadAsync<ClientResponse>(getResponse);
-        var nextBillingAt = DateTimeOffset.UtcNow.AddMonths(1);
+        var nextBillingAt = DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(1);
         var updateResponse = await client.PutAsJsonAsync(
             $"/api/clients/{created.Id}",
             new UpdateClientRequest(
@@ -343,7 +343,7 @@ public sealed class ApiIntegrationTests
                 29.90m,
                 BillingCycle.Monthly,
                 true,
-                DateTimeOffset.UtcNow.AddMonths(1)),
+                DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(1)),
             JsonOptions);
         var updated = await ReadAsync<PlanResponse>(updateResponse);
         var toggleResponse = await client.PatchAsJsonAsync(
@@ -364,18 +364,20 @@ public sealed class ApiIntegrationTests
     }
 
     [Fact]
-    public async Task OrdersCrud_AsAdmin_PersistsStatusAndDeletesOrder()
+    public async Task OrdersCrud_AsAdmin_PreservesClosedOrderAndClientHistory()
     {
         await using var factory = CreateFactory();
         var client = factory.CreateClient();
         await AuthorizeAsAdminAsync(client);
         var customer = await CreateClientAsync(client);
+        var plus = await CreateCatalogPlanAsync(client, PlanStage.Plus);
+        var premium = await CreateCatalogPlanAsync(client, PlanStage.Premium);
 
         var createResponse = await client.PostAsJsonAsync(
             "/api/orders",
             new CreateOrderRequest(
                 customer.Id,
-                PlanStage.Plus,
+                plus.Id,
                 OrderStatus.Pending,
                 49.90m),
             JsonOptions);
@@ -387,7 +389,7 @@ public sealed class ApiIntegrationTests
             $"/api/orders/{created.Id}",
             new UpdateOrderRequest(
                 customer.Id,
-                PlanStage.Premium,
+                premium.Id,
                 OrderStatus.Processing,
                 79.90m),
             JsonOptions);
@@ -399,14 +401,18 @@ public sealed class ApiIntegrationTests
         var completed = await ReadAsync<OrderResponse>(statusResponse);
         var deleteResponse = await client.DeleteAsync($"/api/orders/{created.Id}");
         var getAfterDeleteResponse = await client.GetAsync($"/api/orders/{created.Id}");
+        var deleteClientResponse = await client.DeleteAsync($"/api/clients/{customer.Id}");
 
         Assert.Equal(HttpStatusCode.Created, createResponse.StatusCode);
         Assert.Equal(OrderStatus.Pending, fetched.Status);
         Assert.Equal(PlanStage.Premium, updated.PlanStage);
+        Assert.Equal(premium.Id, updated.PlanId);
+        Assert.Equal(premium.Name, updated.PlanName);
         Assert.Equal(79.90m, updated.FinalAmount);
         Assert.Equal(OrderStatus.Completed, completed.Status);
-        Assert.Equal(HttpStatusCode.NoContent, deleteResponse.StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, getAfterDeleteResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, deleteResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, getAfterDeleteResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, deleteClientResponse.StatusCode);
     }
 
     [Fact]
@@ -415,7 +421,7 @@ public sealed class ApiIntegrationTests
         await using var factory = CreateFactory();
         var client = factory.CreateClient();
         await AuthorizeAsAdminAsync(client);
-        var nextBillingAt = DateTimeOffset.UtcNow.AddDays(3);
+        var nextBillingAt = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(3);
         var createClientResponse = await client.PostAsJsonAsync(
             "/api/clients",
             new CreateClientRequest(
@@ -437,12 +443,12 @@ public sealed class ApiIntegrationTests
                 true,
                 nextBillingAt),
             JsonOptions);
-        createPlanResponse.EnsureSuccessStatusCode();
+        var plan = await ReadAsync<PlanResponse>(createPlanResponse);
         var createOrderResponse = await client.PostAsJsonAsync(
             "/api/orders",
             new CreateOrderRequest(
                 customer.Id,
-                PlanStage.Plus,
+                plan.Id,
                 OrderStatus.Completed,
                 79.90m),
             JsonOptions);
@@ -477,7 +483,7 @@ public sealed class ApiIntegrationTests
         Assert.Equal(79.90m, dashboard.CompletedRevenue);
         Assert.Equal(0, dashboard.OverdueBillingCount);
         Assert.Equal(1, dashboard.UpcomingBillingCount);
-        Assert.Equal("Dashboard Client", Assert.Single(dashboard.RecentOrders).ClientName);
+        Assert.Empty(dashboard.RecentOrders);
         Assert.Equal(
             1,
             Assert.Single(
@@ -533,11 +539,12 @@ public sealed class ApiIntegrationTests
         var client = factory.CreateClient();
         await AuthorizeAsAdminAsync(client);
         var customer = await CreateClientAsync(client);
+        var plan = await CreateCatalogPlanAsync(client, PlanStage.Plus);
         var createOrderResponse = await client.PostAsJsonAsync(
             "/api/orders",
             new CreateOrderRequest(
                 customer.Id,
-                PlanStage.Plus,
+                plan.Id,
                 OrderStatus.Pending,
                 49.90m),
             JsonOptions);
@@ -573,7 +580,7 @@ public sealed class ApiIntegrationTests
             "/api/orders",
             new CreateOrderRequest(
                 customer.Id,
-                PlanStage.Premium,
+                plan.Id,
                 OrderStatus.Pending,
                 99.90m),
             JsonOptions);
@@ -581,7 +588,7 @@ public sealed class ApiIntegrationTests
             $"/api/orders/{order.Id}",
             new UpdateOrderRequest(
                 customer.Id,
-                PlanStage.Premium,
+                plan.Id,
                 OrderStatus.Processing,
                 1m),
             JsonOptions);
@@ -597,6 +604,7 @@ public sealed class ApiIntegrationTests
         Assert.Equal(HttpStatusCode.Forbidden, updateResponse.StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, deleteResponse.StatusCode);
         Assert.Equal(HttpStatusCode.OK, orderAfterDeniedDeleteResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/orders/catalog")).StatusCode);
     }
 
     [Fact]
@@ -687,6 +695,16 @@ public sealed class ApiIntegrationTests
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
             "Bearer",
             token.AccessToken);
+    }
+
+    private static async Task<PlanResponse> CreateCatalogPlanAsync(HttpClient client, PlanStage stage)
+    {
+        var response = await client.PostAsJsonAsync(
+            "/api/plans",
+            new CreatePlanRequest(stage.ToString(), stage, 49.90m,
+                BillingCycle.Monthly, true, DateOnly.FromDateTime(DateTime.UtcNow).AddDays(30)),
+            JsonOptions);
+        return await ReadAsync<PlanResponse>(response);
     }
 
     private static async Task<ClientResponse> CreateClientAsync(HttpClient client)

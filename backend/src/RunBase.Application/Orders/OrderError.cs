@@ -6,5 +6,8 @@ public enum OrderError
     NotFound,
     ClientNotFound,
     InvalidAmount,
-    InvalidStatusTransition
+    InvalidStatusTransition,
+    PlanUnavailable,
+    ClosedOrder,
+    ConcurrentChange
 }

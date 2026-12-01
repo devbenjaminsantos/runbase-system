@@ -4,25 +4,31 @@ using RunBase.Domain;
 using RunBase.Domain.Clients;
 using RunBase.Domain.Orders;
 using RunBase.Domain.Plans;
+using RunBase.Infrastructure.Orders;
+using RunBase.Infrastructure.Plans;
 
 namespace RunBase.Application.Tests.Orders;
 
 public sealed class OrdersServiceTests
 {
+    private static readonly Guid CatalogPlanId = Guid.NewGuid();
+
     [Fact]
     public async Task CreateAsync_WithExistingClient_CreatesOrder()
     {
         var client = CreateClient();
-        var service = CreateService(clients: [client]);
+        var service = await CreateServiceAsync(clients: [client]);
 
         var result = await service.CreateAsync(new CreateOrderRequest(
             client.Id,
-            PlanStage.Plus,
+            CatalogPlanId,
             OrderStatus.Pending,
             19.90m));
 
         Assert.True(result.Succeeded);
         Assert.Equal(client.Id, result.Value!.ClientId);
+        Assert.Equal(CatalogPlanId, result.Value.PlanId);
+        Assert.Equal("Catalog plan", result.Value.PlanName);
         Assert.Equal(19.90m, result.Value.FinalAmount);
         Assert.Equal(OrderStatus.Pending, result.Value.Status);
     }
@@ -30,11 +36,11 @@ public sealed class OrdersServiceTests
     [Fact]
     public async Task CreateAsync_WithMissingClient_ReturnsClientNotFound()
     {
-        var service = CreateService();
+        var service = await CreateServiceAsync();
 
         var result = await service.CreateAsync(new CreateOrderRequest(
             Guid.NewGuid(),
-            PlanStage.Plus,
+            CatalogPlanId,
             OrderStatus.Pending,
             19.90m));
 
@@ -46,11 +52,11 @@ public sealed class OrdersServiceTests
     public async Task CreateAsync_WithNegativeAmount_ReturnsInvalidAmount()
     {
         var client = CreateClient();
-        var service = CreateService(clients: [client]);
+        var service = await CreateServiceAsync(clients: [client]);
 
         var result = await service.CreateAsync(new CreateOrderRequest(
             client.Id,
-            PlanStage.Plus,
+            CatalogPlanId,
             OrderStatus.Pending,
             -1));
 
@@ -59,11 +65,61 @@ public sealed class OrdersServiceTests
     }
 
     [Fact]
+    public async Task CreateAsync_WithInactivePlan_RejectsTheOrderAndOmitsPlanFromCatalog()
+    {
+        var client = CreateClient();
+        var service = await CreateServiceAsync(clients: [client], planActive: false);
+
+        var result = await service.CreateAsync(
+            new CreateOrderRequest(client.Id, CatalogPlanId, OrderStatus.Pending, 19.90m));
+
+        Assert.Equal(OrderError.PlanUnavailable, result.Error);
+        Assert.Empty(await service.ListActivePlansAsync());
+        Assert.Empty(await service.ListAsync());
+    }
+
+    [Theory]
+    [InlineData(OrderStatus.Completed)]
+    [InlineData(OrderStatus.Cancelled)]
+    public async Task ClosedOrders_RejectEditsAndDeletion(OrderStatus status)
+    {
+        var client = CreateClient();
+        var order = CreateOrder(client.Id, status);
+        var service = await CreateServiceAsync([order], [client]);
+
+        var edit = await service.UpdateAsync(
+            order.Id, new UpdateOrderRequest(client.Id, CatalogPlanId, status, 5m));
+        var delete = await service.DeleteAsync(order.Id);
+
+        Assert.Equal(OrderError.ClosedOrder, edit.Error);
+        Assert.Equal(OrderError.ClosedOrder, delete.Error);
+        Assert.Equal(19.90m, (await service.GetByIdAsync(order.Id)).Value!.FinalAmount);
+    }
+
+    [Fact]
+    public async Task ConcurrentOrderWrites_RejectTheStaleRevision()
+    {
+        var orders = new InMemoryOrderRepository();
+        var order = CreateOrder(Guid.NewGuid(), OrderStatus.Pending);
+        await orders.SaveAsync(order);
+        var first = (await orders.GetByIdAsync(order.Id))!;
+        var second = (await orders.GetByIdAsync(order.Id))!;
+        var originalRevision = first.Revision;
+        first.ChangeStatus(OrderStatus.Completed, DateTimeOffset.UtcNow);
+        second.ChangeStatus(OrderStatus.Cancelled, DateTimeOffset.UtcNow);
+
+        await orders.SaveAsync(first, expectedRevision: originalRevision);
+        await Assert.ThrowsAsync<OrderWriteConflictException>(
+            () => orders.SaveAsync(second, expectedRevision: originalRevision));
+        Assert.Equal(OrderStatus.Completed, (await orders.GetByIdAsync(order.Id))!.Status);
+    }
+
+    [Fact]
     public async Task UpdateStatusAsync_UpdatesOrderStatus()
     {
         var client = CreateClient();
         var order = CreateOrder(client.Id, OrderStatus.Pending);
-        var service = CreateService([order], [client]);
+        var service = await CreateServiceAsync([order], [client]);
 
         var result = await service.UpdateStatusAsync(
             order.Id,
@@ -78,7 +134,7 @@ public sealed class OrdersServiceTests
     {
         var client = CreateClient();
         var order = CreateOrder(client.Id, OrderStatus.Completed);
-        var service = CreateService([order], [client]);
+        var service = await CreateServiceAsync([order], [client]);
 
         var result = await service.UpdateStatusAsync(
             order.Id,
@@ -93,7 +149,7 @@ public sealed class OrdersServiceTests
     {
         var client = CreateClient();
         var order = CreateOrder(client.Id, OrderStatus.Pending);
-        var service = CreateService([order], [client]);
+        var service = await CreateServiceAsync([order], [client]);
 
         var delete = await service.DeleteAsync(order.Id);
         var get = await service.GetByIdAsync(order.Id);
@@ -103,13 +159,19 @@ public sealed class OrdersServiceTests
         Assert.Equal(OrderError.NotFound, get.Error);
     }
 
-    private static OrdersService CreateService(
+    private static async Task<OrdersService> CreateServiceAsync(
         IReadOnlyList<Order>? orders = null,
-        IReadOnlyList<Client>? clients = null)
+        IReadOnlyList<Client>? clients = null,
+        bool planActive = true)
     {
+        var now = DateTimeOffset.UtcNow;
+        var catalog = new InMemoryPlanRepository();
+        await catalog.SaveAsync(new Plan(CatalogPlanId, "Catalog plan", PlanStage.Free, 0m,
+            BillingCycle.Monthly, planActive, null, now, now));
         return new OrdersService(
             new FakeOrderRepository(orders ?? []),
-            new FakeClientRepository(clients ?? []));
+            new FakeClientRepository(clients ?? []),
+            catalog);
     }
 
     private static Client CreateClient()
@@ -165,7 +227,13 @@ public sealed class OrdersServiceTests
             return Task.FromResult(order);
         }
 
-        public Task SaveAsync(Order order, CancellationToken cancellationToken = default)
+        public Task<bool> HasOrdersAsync(Guid clientId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(_orders.Values.Any(order => order.ClientId == clientId));
+
+        public Task SaveAsync(
+            Order order,
+            CancellationToken cancellationToken = default,
+            Guid? expectedRevision = null)
         {
             _orders[order.Id] = order;
 

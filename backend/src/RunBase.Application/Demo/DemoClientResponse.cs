@@ -10,4 +10,4 @@ public sealed record DemoClientResponse(
     ClientStatus Status,
     PlanStage PlanStage,
     DataSource DataSource,
-    DateTimeOffset? NextBillingAt);
+    DateOnly? NextBillingAt);

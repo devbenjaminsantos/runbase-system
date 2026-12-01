@@ -63,7 +63,7 @@ public sealed class PublicRequestValidationTests
             -1,
             BillingCycle.Monthly,
             true,
-            DateTimeOffset.UtcNow.AddMonths(1));
+            DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(1));
 
         Assert.False(IsValid(request));
     }
@@ -73,7 +73,7 @@ public sealed class PublicRequestValidationTests
     {
         var request = new CreateOrderRequest(
             Guid.NewGuid(),
-            PlanStage.Plus,
+            Guid.NewGuid(),
             OrderStatus.Pending,
             -1);
 

@@ -11,6 +11,6 @@ public sealed record ClientResponse(
     ClientStatus Status,
     PlanStage PlanStage,
     DataSource DataSource,
-    DateTimeOffset? NextBillingAt,
+    DateOnly? NextBillingAt,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt);

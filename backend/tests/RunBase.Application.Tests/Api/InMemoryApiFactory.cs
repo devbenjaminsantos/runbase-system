@@ -41,13 +41,17 @@ internal static class InMemoryApiFactory
                     services.RemoveAll<DbContextOptions<RunBaseDbContext>>();
                     services.RemoveAll<IClientRepository>();
                     services.RemoveAll<INotificationCampaignRepository>();
+                    services.RemoveAll<INotificationAudienceReader>();
+                    services.RemoveAll<InMemoryClientRepository>();
                     services.RemoveAll<IOrderRepository>();
                     services.RemoveAll<IPlanRepository>();
                     services.RemoveAll<ISensitiveDataAuditRepository>();
                     services.RemoveAll<IUserRepository>();
                     services.RemoveAll<IRefreshTokenRepository>();
 
-                    services.AddSingleton<IClientRepository, InMemoryClientRepository>();
+                    services.AddSingleton<InMemoryClientRepository>();
+                    services.AddSingleton<IClientRepository>(provider => provider.GetRequiredService<InMemoryClientRepository>());
+                    services.AddSingleton<INotificationAudienceReader>(provider => provider.GetRequiredService<InMemoryClientRepository>());
                     services.AddSingleton<INotificationCampaignRepository, InMemoryNotificationCampaignRepository>();
                     services.AddSingleton<IOrderRepository, InMemoryOrderRepository>();
                     services.AddSingleton<IPlanRepository, InMemoryPlanRepository>();

@@ -5,5 +5,6 @@ public enum ClientError
     None,
     NotFound,
     EmailAlreadyExists,
-    BillingDateRequired
+    BillingDateRequired,
+    HasOrders
 }

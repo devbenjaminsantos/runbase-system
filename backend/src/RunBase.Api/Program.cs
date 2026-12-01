@@ -22,7 +22,6 @@ using RunBase.Application.Security;
 using RunBase.Application.Users;
 using RunBase.Infrastructure;
 using RunBase.Infrastructure.Auth;
-using RunBase.Infrastructure.Security;
 using Scalar.AspNetCore;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -40,6 +39,7 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 {
     options.SerializerOptions.Encoder = JavaScriptEncoder.Default;
     options.SerializerOptions.Converters.Add(new JsonStringEnumConverter(allowIntegerValues: false));
+    options.SerializerOptions.Converters.Add(new BillingDateJsonConverter());
 });
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
@@ -97,17 +97,17 @@ builder.Services
                 var users = context.HttpContext.RequestServices.GetRequiredService<IUserRepository>();
                 var user = await users.GetByIdAsync(userId, context.HttpContext.RequestAborted);
                 var tokenRole = context.Principal?.FindFirstValue(ClaimTypes.Role);
+                var sessionVersion = context.Principal?.FindFirstValue(AuthPolicies.SessionVersionClaim);
 
                 if (user is null ||
                     !user.CanAuthenticate ||
-                    !string.Equals(tokenRole, user.Role.ToString(), StringComparison.Ordinal))
-                var sessionVersion = context.Principal?.FindFirstValue(AuthPolicies.SessionVersionClaim);
-                {
-                    context.Fail("User session is no longer valid.");
-                }
                     (sessionVersion is null
                         ? user.SessionVersion != Guid.Empty
                         : !Guid.TryParse(sessionVersion, out var version) || version != user.SessionVersion) ||
+                    !string.Equals(tokenRole, user.Role.ToString(), StringComparison.Ordinal))
+                {
+                    context.Fail("User session is no longer valid.");
+                }
             }
         };
     });
@@ -454,10 +454,13 @@ users.MapDelete("/{id:guid}", async (
 
 app.MapGet("/api/dashboard", async (
     IDashboardService dashboardService,
+    ClaimsPrincipal principal,
     CancellationToken cancellationToken) =>
 {
     var result = await dashboardService.GetAsync(
         DateTimeOffset.UtcNow,
+        includeRecentOrders: AuthPolicies.All[AuthPolicies.ViewOrders]
+            .Any(role => principal.IsInRole(role.ToString())),
         cancellationToken);
 
     return Results.Ok(result);
@@ -583,9 +586,14 @@ clients.MapDelete("/{id:guid}", async (
 {
     var result = await clientsService.DeleteAsync(id, cancellationToken);
 
-    return result.Succeeded
-        ? Results.NoContent()
-        : Results.NotFound();
+    return result.Error switch
+    {
+        ClientError.None => Results.NoContent(),
+        ClientError.HasOrders => Results.Problem(
+            statusCode: StatusCodes.Status409Conflict,
+            detail: "This client has order history. Set the client to inactive instead."),
+        _ => Results.NotFound()
+    };
 })
 .RequireAuthorization(AuthPolicies.ManageClients)
 .WithName("DeleteClient")
@@ -631,7 +639,8 @@ plans.MapPost("/", async (
     {
         PlanError.None => Results.Created($"/api/plans/{result.Value!.Id}", result.Value),
         PlanError.StageAlreadyExists => Results.Conflict(),
-        PlanError.InvalidConfiguration => Results.BadRequest(),
+        PlanError.InvalidConfiguration => Results.Problem(statusCode: StatusCodes.Status400BadRequest,
+            detail: "Check the billing date and cycle for paid plans and enter a price in whole cents."),
         _ => Results.BadRequest()
     };
 })
@@ -652,7 +661,8 @@ plans.MapPut("/{id:guid}", async (
         PlanError.None => Results.Ok(result.Value),
         PlanError.NotFound => Results.NotFound(),
         PlanError.StageAlreadyExists => Results.Conflict(),
-        PlanError.InvalidConfiguration => Results.BadRequest(),
+        PlanError.InvalidConfiguration => Results.Problem(statusCode: StatusCodes.Status400BadRequest,
+            detail: "Check the billing date and cycle for paid plans and enter a price in whole cents."),
         _ => Results.BadRequest()
     };
 })
@@ -694,6 +704,11 @@ var orders = app.MapGroup("/api/orders")
     .RequireAuthorization()
     .WithTags("Orders");
 
+orders.MapGet("/catalog", async (IOrdersService service, CancellationToken cancellationToken) =>
+        Results.Ok(await service.ListActivePlansAsync(cancellationToken)))
+    .RequireAuthorization(AuthPolicies.CreateOrders)
+    .WithName("ListOrderCatalog");
+
 orders.MapGet("/", async (
     IOrdersService ordersService,
     CancellationToken cancellationToken) =>
@@ -732,7 +747,12 @@ orders.MapPost("/", async (
     {
         OrderError.None => Results.Created($"/api/orders/{result.Value!.Id}", result.Value),
         OrderError.ClientNotFound => Results.NotFound(),
-        OrderError.InvalidAmount => Results.BadRequest(),
+        OrderError.PlanUnavailable => Results.Problem(
+            statusCode: StatusCodes.Status409Conflict, detail: "Select an active plan."),
+        OrderError.ConcurrentChange => Results.Problem(
+            statusCode: StatusCodes.Status409Conflict, detail: "The client or plan changed. Refresh and try again."),
+        OrderError.InvalidAmount => Results.ValidationProblem(
+            new Dictionary<string, string[]> { [nameof(request.FinalAmount)] = ["Use an amount in whole cents within the allowed range."] }),
         _ => Results.BadRequest()
     };
 })
@@ -754,8 +774,14 @@ orders.MapPut("/{id:guid}", async (
         OrderError.None => Results.Ok(result.Value),
         OrderError.NotFound => Results.NotFound(),
         OrderError.ClientNotFound => Results.NotFound(),
-        OrderError.InvalidAmount => Results.BadRequest(),
-        OrderError.InvalidStatusTransition => Results.BadRequest(),
+        OrderError.PlanUnavailable => Results.Problem(
+            statusCode: StatusCodes.Status409Conflict, detail: "Select an active plan."),
+        OrderError.ClosedOrder => Results.Problem(
+            statusCode: StatusCodes.Status409Conflict, detail: "Closed orders cannot be edited."),
+        OrderError.ConcurrentChange => Results.Problem(
+            statusCode: StatusCodes.Status409Conflict, detail: "The order or its catalog references changed. Refresh and try again."),
+        OrderError.InvalidAmount => Results.ValidationProblem(
+            new Dictionary<string, string[]> { [nameof(request.FinalAmount)] = ["Use an amount in whole cents within the allowed range."] }),
         _ => Results.BadRequest()
     };
 })
@@ -776,7 +802,8 @@ orders.MapPatch("/{id:guid}/status", async (
     {
         OrderError.None => Results.Ok(result.Value),
         OrderError.NotFound => Results.NotFound(),
-        OrderError.InvalidStatusTransition => Results.BadRequest(),
+        OrderError.InvalidStatusTransition or OrderError.ConcurrentChange => Results.Problem(
+            statusCode: StatusCodes.Status409Conflict, detail: "The current order state no longer allows that change. Refresh and try again."),
         _ => Results.BadRequest()
     };
 })
@@ -792,9 +819,15 @@ orders.MapDelete("/{id:guid}", async (
 {
     var result = await ordersService.DeleteAsync(id, cancellationToken);
 
-    return result.Succeeded
-        ? Results.NoContent()
-        : Results.NotFound();
+    return result.Error switch
+    {
+        OrderError.None => Results.NoContent(),
+        OrderError.ClosedOrder => Results.Problem(
+            statusCode: StatusCodes.Status409Conflict, detail: "Closed orders cannot be deleted."),
+        OrderError.ConcurrentChange => Results.Problem(
+            statusCode: StatusCodes.Status409Conflict, detail: "The order changed. Refresh and try again."),
+        _ => Results.NotFound()
+    };
 })
 .RequireAuthorization(AuthPolicies.DeleteOrders)
 .WithName("DeleteOrder")
@@ -854,6 +887,8 @@ notificationCampaigns.MapPost("/", async (
         NotificationCampaignError.None => Results.Created(
             $"/api/notification-campaigns/{result.Value!.Id}",
             result.Value),
+        NotificationCampaignError.ScheduledTimeMustBeFuture => Results.ValidationProblem(
+            new Dictionary<string, string[]> { [nameof(request.ScheduledAt)] = ["Select a future time."] }),
         _ => Results.BadRequest()
     };
 })

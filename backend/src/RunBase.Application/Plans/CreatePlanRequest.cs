@@ -8,8 +8,8 @@ public sealed record CreatePlanRequest(
     [property: StringLength(120, MinimumLength = 2)]
     string Name,
     PlanStage Stage,
-    [property: Range(0, 1_000_000)]
+    [property: Range(typeof(decimal), "0", "1000000")]
     decimal Price,
     BillingCycle BillingCycle,
     bool IsActive,
-    DateTimeOffset? NextBillingAt);
+    DateOnly? NextBillingAt);

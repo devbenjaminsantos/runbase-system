@@ -1,35 +1,25 @@
-using RunBase.Application.Clients;
-using RunBase.Domain.Clients;
 using RunBase.Domain.Notifications;
 using RunBase.Domain.Plans;
 
 namespace RunBase.Application.Notifications;
 
-public sealed class NotificationCampaignsService : INotificationCampaignsService
+public sealed class NotificationCampaignsService(
+    INotificationCampaignRepository campaigns,
+    INotificationAudienceReader audienceReader) : INotificationCampaignsService
 {
-    private static readonly TimeSpan BillingUpcomingWindow = TimeSpan.FromDays(7);
-
-    private readonly INotificationCampaignRepository _campaigns;
-    private readonly IClientRepository _clients;
-
-    public NotificationCampaignsService(
-        INotificationCampaignRepository campaigns,
-        IClientRepository clients)
-    {
-        _campaigns = campaigns;
-        _clients = clients;
-    }
-
     public async Task<IReadOnlyList<NotificationCampaignResponse>> ListAsync(
         CancellationToken cancellationToken = default)
     {
-        var campaigns = await _campaigns.ListAsync(cancellationToken);
-        var clients = await _clients.ListAsync(cancellationToken);
-        var now = DateTimeOffset.UtcNow;
+        var allCampaigns = await campaigns.ListAsync(cancellationToken);
+        if (allCampaigns.Count == 0)
+        {
+            return [];
+        }
 
-        return campaigns
+        var audience = await audienceReader.ReadAsync(BillingCalendar.Today(DateTimeOffset.UtcNow), cancellationToken);
+        return allCampaigns
             .OrderByDescending(campaign => campaign.CreatedAt)
-            .Select(campaign => ToResponse(campaign, clients, now))
+            .Select(campaign => ToResponse(campaign, audience))
             .ToList();
     }
 
@@ -37,7 +27,7 @@ public sealed class NotificationCampaignsService : INotificationCampaignsService
         Guid id,
         CancellationToken cancellationToken = default)
     {
-        var campaign = await _campaigns.GetByIdAsync(id, cancellationToken);
+        var campaign = await campaigns.GetByIdAsync(id, cancellationToken);
 
         if (campaign is null)
         {
@@ -45,27 +35,21 @@ public sealed class NotificationCampaignsService : INotificationCampaignsService
                 NotificationCampaignError.NotFound);
         }
 
-        var clients = await _clients.ListAsync(cancellationToken);
-
+        var audience = await audienceReader.ReadAsync(BillingCalendar.Today(DateTimeOffset.UtcNow), cancellationToken);
         return NotificationCampaignResult<NotificationCampaignResponse>.Success(
-            ToResponse(campaign, clients, DateTimeOffset.UtcNow));
+            ToResponse(campaign, audience));
     }
 
     public async Task<NotificationCampaignPreviewResponse> PreviewAsync(
         NotificationCampaignPreviewRequest request,
         CancellationToken cancellationToken = default)
     {
-        var clients = await _clients.ListAsync(cancellationToken);
-        var count = CountAudience(
-            clients,
-            request.Type,
-            request.TargetPlanStage,
-            DateTimeOffset.UtcNow);
+        var audience = await audienceReader.ReadAsync(BillingCalendar.Today(DateTimeOffset.UtcNow), cancellationToken);
 
         return new NotificationCampaignPreviewResponse(
             request.Type,
             request.TargetPlanStage,
-            count);
+            CountAudience(audience, request.Type, request.TargetPlanStage));
     }
 
     public async Task<NotificationCampaignResult<NotificationCampaignResponse>> CreateAsync(
@@ -73,28 +57,32 @@ public sealed class NotificationCampaignsService : INotificationCampaignsService
         CancellationToken cancellationToken = default)
     {
         var now = DateTimeOffset.UtcNow;
+        if (request.ScheduledAt is { } scheduled && scheduled <= now)
+        {
+            return NotificationCampaignResult<NotificationCampaignResponse>.Failure(
+                NotificationCampaignError.ScheduledTimeMustBeFuture);
+        }
+
         var campaign = new NotificationCampaign(
             Guid.NewGuid(),
             request.Name,
             request.Type,
             request.ScheduledAt is null ? NotificationCampaignStatus.Draft : NotificationCampaignStatus.Scheduled,
             request.TargetPlanStage,
-            request.ScheduledAt,
+            request.ScheduledAt?.ToUniversalTime(),
             now,
             now);
 
-        await _campaigns.SaveAsync(campaign, cancellationToken);
-
-        var clients = await _clients.ListAsync(cancellationToken);
+        var audience = await audienceReader.ReadAsync(BillingCalendar.Today(now), cancellationToken);
+        await campaigns.SaveAsync(campaign, cancellationToken);
 
         return NotificationCampaignResult<NotificationCampaignResponse>.Success(
-            ToResponse(campaign, clients, now));
+            ToResponse(campaign, audience));
     }
 
     private static NotificationCampaignResponse ToResponse(
         NotificationCampaign campaign,
-        IReadOnlyList<Client> clients,
-        DateTimeOffset now)
+        IReadOnlyList<NotificationAudienceCounts> audience)
     {
         return new NotificationCampaignResponse(
             campaign.Id,
@@ -102,58 +90,28 @@ public sealed class NotificationCampaignsService : INotificationCampaignsService
             campaign.Type,
             campaign.Status,
             campaign.TargetPlanStage,
-            CountAudience(clients, campaign.Type, campaign.TargetPlanStage, now),
+            CountAudience(audience, campaign.Type, campaign.TargetPlanStage),
             campaign.ScheduledAt,
             campaign.CreatedAt,
             campaign.UpdatedAt);
     }
 
     private static int CountAudience(
-        IReadOnlyList<Client> clients,
+        IReadOnlyList<NotificationAudienceCounts> audience,
         NotificationCampaignType type,
-        PlanStage? targetPlanStage,
-        DateTimeOffset now)
+        PlanStage? targetPlanStage)
     {
-        return clients.Count(client => IsInAudience(client, type, targetPlanStage, now));
-    }
-
-    private static bool IsInAudience(
-        Client client,
-        NotificationCampaignType type,
-        PlanStage? targetPlanStage,
-        DateTimeOffset now)
-    {
-        if (client.Status != ClientStatus.Active)
-        {
-            return false;
-        }
-
-        if (targetPlanStage is not null && client.PlanStage != targetPlanStage)
-        {
-            return false;
-        }
-
-        return type switch
-        {
-            NotificationCampaignType.Promotion => client.PlanStage is PlanStage.Trial or PlanStage.Free,
-            NotificationCampaignType.BillingUpcoming => IsBillingUpcoming(client, now),
-            NotificationCampaignType.BillingOverdue => IsBillingOverdue(client, now),
-            _ => false
-        };
-    }
-
-    private static bool IsBillingUpcoming(Client client, DateTimeOffset now)
-    {
-        return client.PlanStage is PlanStage.Plus or PlanStage.Premium &&
-            client.NextBillingAt is not null &&
-            client.NextBillingAt >= now &&
-            client.NextBillingAt <= now.Add(BillingUpcomingWindow);
-    }
-
-    private static bool IsBillingOverdue(Client client, DateTimeOffset now)
-    {
-        return client.PlanStage is PlanStage.Plus or PlanStage.Premium &&
-            client.NextBillingAt is not null &&
-            client.NextBillingAt < now;
+        return audience
+            .Where(counts => targetPlanStage is null || counts.Stage == targetPlanStage)
+            .Sum(counts => type switch
+            {
+                NotificationCampaignType.Promotion when counts.Stage is PlanStage.Trial or PlanStage.Free =>
+                    counts.ActiveClients,
+                NotificationCampaignType.BillingUpcoming when Plan.RequiresBillingDate(counts.Stage) =>
+                    counts.UpcomingDueDates,
+                NotificationCampaignType.BillingOverdue when Plan.RequiresBillingDate(counts.Stage) =>
+                    counts.OverdueDates,
+                _ => 0
+            });
     }
 }

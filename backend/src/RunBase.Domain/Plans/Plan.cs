@@ -9,7 +9,7 @@ public sealed class Plan
         decimal price,
         BillingCycle billingCycle,
         bool isActive,
-        DateTimeOffset? nextBillingAt,
+        DateOnly? nextBillingAt,
         DateTimeOffset createdAt,
         DateTimeOffset updatedAt)
     {
@@ -40,7 +40,7 @@ public sealed class Plan
 
     public bool IsActive { get; private set; }
 
-    public DateTimeOffset? NextBillingAt { get; private set; }
+    public DateOnly? NextBillingAt { get; private set; }
 
     public DateTimeOffset CreatedAt { get; }
 
@@ -54,7 +54,7 @@ public sealed class Plan
         decimal price,
         BillingCycle billingCycle,
         bool isActive,
-        DateTimeOffset? nextBillingAt,
+        DateOnly? nextBillingAt,
         DateTimeOffset updatedAt)
     {
         EnsureBillingDate(stage, nextBillingAt);
@@ -88,7 +88,7 @@ public sealed class Plan
 
     private static void EnsureBillingDate(
         PlanStage stage,
-        DateTimeOffset? nextBillingAt)
+        DateOnly? nextBillingAt)
     {
         if (RequiresBillingDate(stage) && nextBillingAt is null)
         {

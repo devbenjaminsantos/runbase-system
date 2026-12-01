@@ -9,6 +9,6 @@ public sealed record PlanResponse(
     decimal Price,
     BillingCycle BillingCycle,
     bool IsActive,
-    DateTimeOffset? NextBillingAt,
+    DateOnly? NextBillingAt,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt);

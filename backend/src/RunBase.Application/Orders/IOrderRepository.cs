@@ -11,9 +11,12 @@ public interface IOrderRepository
         Guid id,
         CancellationToken cancellationToken = default);
 
+    Task<bool> HasOrdersAsync(Guid clientId, CancellationToken cancellationToken = default);
+
     Task SaveAsync(
         Order order,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Guid? expectedRevision = null);
 
     Task DeleteAsync(
         Order order,

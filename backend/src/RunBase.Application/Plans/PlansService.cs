@@ -138,9 +138,9 @@ public sealed class PlansService : IPlansService
         PlanStage stage,
         decimal price,
         BillingCycle billingCycle,
-        DateTimeOffset? nextBillingAt)
+        DateOnly? nextBillingAt)
     {
-        if (price < 0)
+        if (!RunBase.Domain.Money.IsValid(price))
         {
             return false;
         }

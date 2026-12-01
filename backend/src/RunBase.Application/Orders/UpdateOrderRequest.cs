@@ -1,12 +1,14 @@
 using System.ComponentModel.DataAnnotations;
 using RunBase.Domain.Orders;
-using RunBase.Domain.Plans;
+using System.Text.Json.Serialization;
 
 namespace RunBase.Application.Orders;
 
 public sealed record UpdateOrderRequest(
-    Guid ClientId,
-    PlanStage PlanStage,
+    [property: JsonRequired] Guid ClientId,
+    [property: JsonRequired] Guid PlanId,
+    [property: JsonRequired]
     OrderStatus Status,
-    [property: Range(0, 1_000_000)]
+    [property: JsonRequired]
+    [property: Range(typeof(decimal), "0", "1000000")]
     decimal FinalAmount);

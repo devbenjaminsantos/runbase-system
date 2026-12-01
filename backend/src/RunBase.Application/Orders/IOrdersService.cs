@@ -2,6 +2,9 @@ namespace RunBase.Application.Orders;
 
 public interface IOrdersService
 {
+    Task<IReadOnlyList<OrderCatalogEntry>> ListActivePlansAsync(
+        CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<OrderResponse>> ListAsync(
         CancellationToken cancellationToken = default);
 

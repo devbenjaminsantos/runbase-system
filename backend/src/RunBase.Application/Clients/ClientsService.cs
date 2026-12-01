@@ -1,4 +1,5 @@
 using RunBase.Domain.Clients;
+using RunBase.Application.Orders;
 using RunBase.Domain.Plans;
 using RunBase.Application.Security;
 using RunBase.Domain;
@@ -9,13 +10,16 @@ public sealed class ClientsService : IClientsService
 {
     private readonly IClientRepository _clients;
     private readonly ISensitiveDataMasker _sensitiveDataMasker;
+    private readonly IOrderRepository _orders;
 
     public ClientsService(
         IClientRepository clients,
-        ISensitiveDataMasker sensitiveDataMasker)
+        ISensitiveDataMasker sensitiveDataMasker,
+        IOrderRepository orders)
     {
         _clients = clients;
         _sensitiveDataMasker = sensitiveDataMasker;
+        _orders = orders;
     }
 
     public async Task<IReadOnlyList<ClientResponse>> ListAsync(
@@ -112,9 +116,20 @@ public sealed class ClientsService : IClientsService
             return ClientResult<bool>.Failure(ClientError.NotFound);
         }
 
-        await _clients.DeleteAsync(client, cancellationToken);
+        if (await _orders.HasOrdersAsync(id, cancellationToken))
+        {
+            return ClientResult<bool>.Failure(ClientError.HasOrders);
+        }
 
-        return ClientResult<bool>.Success(true);
+        try
+        {
+            await _clients.DeleteAsync(client, cancellationToken);
+            return ClientResult<bool>.Success(true);
+        }
+        catch (ClientHasOrdersException)
+        {
+            return ClientResult<bool>.Failure(ClientError.HasOrders);
+        }
     }
 
     private ClientResponse ToResponse(Client client)

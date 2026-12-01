@@ -1,38 +1,37 @@
 using RunBase.Application.Clients;
+using RunBase.Application.Plans;
+using RunBase.Domain;
 using RunBase.Domain.Orders;
 
 namespace RunBase.Application.Orders;
 
-public sealed class OrdersService : IOrdersService
+public sealed class OrdersService(
+    IOrderRepository orders,
+    IClientRepository clients,
+    IPlanRepository plans) : IOrdersService
 {
-    private readonly IOrderRepository _orders;
-    private readonly IClientRepository _clients;
-
-    public OrdersService(
-        IOrderRepository orders,
-        IClientRepository clients)
+    public async Task<IReadOnlyList<OrderCatalogEntry>> ListActivePlansAsync(
+        CancellationToken cancellationToken = default)
     {
-        _orders = orders;
-        _clients = clients;
+        var catalog = await plans.ListAsync(cancellationToken);
+        return catalog.Where(plan => plan.IsActive)
+            .OrderBy(plan => plan.Stage)
+            .Select(plan => new OrderCatalogEntry(plan.Id, plan.Name, plan.Stage, plan.Price))
+            .ToList();
     }
 
     public async Task<IReadOnlyList<OrderResponse>> ListAsync(
         CancellationToken cancellationToken = default)
     {
-        var orders = await _orders.ListAsync(cancellationToken);
-
-        return orders
-            .OrderByDescending(order => order.CreatedAt)
-            .Select(ToResponse)
-            .ToList();
+        var results = await orders.ListAsync(cancellationToken);
+        return results.OrderByDescending(order => order.CreatedAt).Select(ToResponse).ToList();
     }
 
     public async Task<OrderResult<OrderResponse>> GetByIdAsync(
         Guid id,
         CancellationToken cancellationToken = default)
     {
-        var order = await _orders.GetByIdAsync(id, cancellationToken);
-
+        var order = await orders.GetByIdAsync(id, cancellationToken);
         return order is null
             ? OrderResult<OrderResponse>.Failure(OrderError.NotFound)
             : OrderResult<OrderResponse>.Success(ToResponse(order));
@@ -42,29 +41,28 @@ public sealed class OrdersService : IOrdersService
         CreateOrderRequest request,
         CancellationToken cancellationToken = default)
     {
-        if (request.FinalAmount < 0)
+        if (!Money.IsValid(request.FinalAmount))
         {
             return OrderResult<OrderResponse>.Failure(OrderError.InvalidAmount);
         }
 
-        if (await _clients.GetByIdAsync(request.ClientId, cancellationToken) is null)
+        if (await clients.GetByIdAsync(request.ClientId, cancellationToken) is null)
         {
             return OrderResult<OrderResponse>.Failure(OrderError.ClientNotFound);
         }
 
+        var plan = await plans.GetByIdAsync(request.PlanId, cancellationToken);
+        if (plan is null || !plan.IsActive)
+        {
+            return OrderResult<OrderResponse>.Failure(OrderError.PlanUnavailable);
+        }
+
         var now = DateTimeOffset.UtcNow;
         var order = new Order(
-            Guid.NewGuid(),
-            request.ClientId,
-            request.PlanStage,
-            request.Status,
-            request.FinalAmount,
-            now,
-            now);
+            Guid.NewGuid(), request.ClientId, plan.Stage, request.Status, request.FinalAmount,
+            now, now, plan.Id, plan.Name, Guid.NewGuid());
 
-        await _orders.SaveAsync(order, cancellationToken);
-
-        return OrderResult<OrderResponse>.Success(ToResponse(order));
+        return await SaveAsync(order, null, cancellationToken);
     }
 
     public async Task<OrderResult<OrderResponse>> UpdateAsync(
@@ -72,40 +70,36 @@ public sealed class OrdersService : IOrdersService
         UpdateOrderRequest request,
         CancellationToken cancellationToken = default)
     {
-        var order = await _orders.GetByIdAsync(id, cancellationToken);
-
+        var order = await orders.GetByIdAsync(id, cancellationToken);
         if (order is null)
         {
             return OrderResult<OrderResponse>.Failure(OrderError.NotFound);
         }
 
-        if (request.FinalAmount < 0)
+        if (order.IsClosed)
+        {
+            return OrderResult<OrderResponse>.Failure(OrderError.ClosedOrder);
+        }
+
+        if (!Money.IsValid(request.FinalAmount))
         {
             return OrderResult<OrderResponse>.Failure(OrderError.InvalidAmount);
         }
 
-        if (await _clients.GetByIdAsync(request.ClientId, cancellationToken) is null)
+        if (await clients.GetByIdAsync(request.ClientId, cancellationToken) is null)
         {
             return OrderResult<OrderResponse>.Failure(OrderError.ClientNotFound);
         }
 
-        try
+        var plan = await plans.GetByIdAsync(request.PlanId, cancellationToken);
+        if (plan is null || !plan.IsActive)
         {
-            order.Update(
-                request.ClientId,
-                request.PlanStage,
-                request.Status,
-                request.FinalAmount,
-                DateTimeOffset.UtcNow);
-        }
-        catch (InvalidOperationException)
-        {
-            return OrderResult<OrderResponse>.Failure(OrderError.InvalidStatusTransition);
+            return OrderResult<OrderResponse>.Failure(OrderError.PlanUnavailable);
         }
 
-        await _orders.SaveAsync(order, cancellationToken);
-
-        return OrderResult<OrderResponse>.Success(ToResponse(order));
+        var revision = order.Revision;
+        order.Update(request.ClientId, plan, request.Status, request.FinalAmount, DateTimeOffset.UtcNow);
+        return await SaveAsync(order, revision, cancellationToken);
     }
 
     public async Task<OrderResult<OrderResponse>> UpdateStatusAsync(
@@ -113,52 +107,70 @@ public sealed class OrdersService : IOrdersService
         UpdateOrderStatusRequest request,
         CancellationToken cancellationToken = default)
     {
-        var order = await _orders.GetByIdAsync(id, cancellationToken);
-
+        var order = await orders.GetByIdAsync(id, cancellationToken);
         if (order is null)
         {
             return OrderResult<OrderResponse>.Failure(OrderError.NotFound);
         }
 
-        try
+        if (order.Status == request.Status)
         {
-            order.ChangeStatus(request.Status, DateTimeOffset.UtcNow);
+            return OrderResult<OrderResponse>.Success(ToResponse(order));
         }
-        catch (InvalidOperationException)
+
+        if (order.IsClosed)
         {
             return OrderResult<OrderResponse>.Failure(OrderError.InvalidStatusTransition);
         }
 
-        await _orders.SaveAsync(order, cancellationToken);
-
-        return OrderResult<OrderResponse>.Success(ToResponse(order));
+        var revision = order.Revision;
+        order.ChangeStatus(request.Status, DateTimeOffset.UtcNow);
+        return await SaveAsync(order, revision, cancellationToken);
     }
 
     public async Task<OrderResult<bool>> DeleteAsync(
         Guid id,
         CancellationToken cancellationToken = default)
     {
-        var order = await _orders.GetByIdAsync(id, cancellationToken);
-
+        var order = await orders.GetByIdAsync(id, cancellationToken);
         if (order is null)
         {
             return OrderResult<bool>.Failure(OrderError.NotFound);
         }
 
-        await _orders.DeleteAsync(order, cancellationToken);
+        if (order.IsClosed)
+        {
+            return OrderResult<bool>.Failure(OrderError.ClosedOrder);
+        }
 
-        return OrderResult<bool>.Success(true);
+        try
+        {
+            await orders.DeleteAsync(order, cancellationToken);
+            return OrderResult<bool>.Success(true);
+        }
+        catch (OrderWriteConflictException)
+        {
+            return OrderResult<bool>.Failure(OrderError.ConcurrentChange);
+        }
     }
 
-    private static OrderResponse ToResponse(Order order)
+    private async Task<OrderResult<OrderResponse>> SaveAsync(
+        Order order,
+        Guid? expectedRevision,
+        CancellationToken cancellationToken)
     {
-        return new OrderResponse(
-            order.Id,
-            order.ClientId,
-            order.PlanStage,
-            order.Status,
-            order.FinalAmount,
-            order.CreatedAt,
-            order.UpdatedAt);
+        try
+        {
+            await orders.SaveAsync(order, cancellationToken, expectedRevision);
+            return OrderResult<OrderResponse>.Success(ToResponse(order));
+        }
+        catch (OrderWriteConflictException)
+        {
+            return OrderResult<OrderResponse>.Failure(OrderError.ConcurrentChange);
+        }
     }
+
+    private static OrderResponse ToResponse(Order order) => new(
+        order.Id, order.ClientId, order.PlanStage, order.Status, order.FinalAmount,
+        order.CreatedAt, order.UpdatedAt, order.PlanId, order.PlanName);
 }

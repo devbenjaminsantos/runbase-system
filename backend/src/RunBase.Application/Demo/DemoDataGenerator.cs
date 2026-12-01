@@ -38,10 +38,8 @@ public sealed class DemoDataGenerator
     {
         var planStage = GetPlanStage(index);
         var status = GetStatus(index);
-        DateTimeOffset? nextBillingAt = Plan.RequiresBillingDate(planStage)
-            ? new DateTimeOffset(referenceDateUtc.Date, TimeSpan.Zero)
-                .AddDays((index % 12) - 4)
-                .AddHours(12)
+        DateOnly? nextBillingAt = Plan.RequiresBillingDate(planStage)
+            ? BillingCalendar.Today(referenceDateUtc).AddDays((index % 12) - 4)
             : null;
         var name = $"{CompanyNames[(index - 1) % CompanyNames.Length]} {index:000}";
 

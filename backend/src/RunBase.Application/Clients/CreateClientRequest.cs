@@ -15,5 +15,5 @@ public sealed record CreateClientRequest(
     string Email,
     ClientStatus Status,
     PlanStage PlanStage,
-    DateTimeOffset? NextBillingAt,
+    DateOnly? NextBillingAt,
     DataSource? DataSource = null);

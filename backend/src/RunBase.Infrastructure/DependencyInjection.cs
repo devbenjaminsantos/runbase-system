@@ -3,12 +3,14 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.EntityFrameworkCore;
 using RunBase.Application.Auth;
 using RunBase.Application.Clients;
+using RunBase.Application.Dashboard;
 using RunBase.Application.Notifications;
 using RunBase.Application.Orders;
 using RunBase.Application.Plans;
 using RunBase.Application.Security;
 using RunBase.Infrastructure.Auth;
 using RunBase.Infrastructure.Clients;
+using RunBase.Infrastructure.Dashboard;
 using RunBase.Infrastructure.Notifications;
 using RunBase.Infrastructure.Orders;
 using RunBase.Infrastructure.Persistence;
@@ -34,7 +36,9 @@ public static class DependencyInjection
 
             services.AddScoped<IClientRepository, EfClientRepository>();
             services.AddScoped<INotificationCampaignRepository, EfNotificationCampaignRepository>();
+            services.AddScoped<INotificationAudienceReader, EfNotificationAudienceReader>();
             services.AddScoped<IOrderRepository, EfOrderRepository>();
+            services.AddScoped<IDashboardReadModel, EfDashboardReadModel>();
             services.AddScoped<IPlanRepository, EfPlanRepository>();
             services.AddScoped<ISensitiveDataAuditRepository, EfSensitiveDataAuditRepository>();
             services.AddScoped<IUserRepository, EfUserRepository>();
@@ -42,9 +46,12 @@ public static class DependencyInjection
         }
         else
         {
-            services.AddSingleton<IClientRepository, InMemoryClientRepository>();
+            services.AddSingleton<InMemoryClientRepository>();
+            services.AddSingleton<IClientRepository>(services => services.GetRequiredService<InMemoryClientRepository>());
+            services.AddSingleton<INotificationAudienceReader>(services => services.GetRequiredService<InMemoryClientRepository>());
             services.AddSingleton<INotificationCampaignRepository, InMemoryNotificationCampaignRepository>();
             services.AddSingleton<IOrderRepository, InMemoryOrderRepository>();
+            services.AddScoped<IDashboardReadModel, InMemoryDashboardReadModel>();
             services.AddSingleton<IPlanRepository, InMemoryPlanRepository>();
             services.AddSingleton<ISensitiveDataAuditRepository, InMemorySensitiveDataAuditRepository>();
             services.AddSingleton<IUserRepository, InMemoryUserRepository>();

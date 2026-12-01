@@ -1,9 +1,11 @@
-using RunBase.Application.Clients;
 using RunBase.Application.Notifications;
+using RunBase.Application.Security;
 using RunBase.Domain;
 using RunBase.Domain.Clients;
 using RunBase.Domain.Notifications;
 using RunBase.Domain.Plans;
+using RunBase.Infrastructure.Clients;
+using RunBase.Infrastructure.Notifications;
 
 namespace RunBase.Application.Tests.Notifications;
 
@@ -12,11 +14,12 @@ public sealed class NotificationCampaignsServiceTests
     [Fact]
     public async Task PreviewAsync_WithPromotion_CountsActiveTrialAndFreeClients()
     {
-        var service = CreateService(
-            CreateClient("trial@runbase.local", ClientStatus.Active, PlanStage.Trial, null),
-            CreateClient("free@runbase.local", ClientStatus.Active, PlanStage.Free, null),
-            CreateClient("plus@runbase.local", ClientStatus.Active, PlanStage.Plus, DateTimeOffset.UtcNow.AddDays(4)),
-            CreateClient("inactive@runbase.local", ClientStatus.Inactive, PlanStage.Free, null));
+        var today = BillingCalendar.Today(DateTimeOffset.UtcNow);
+        var service = await CreateServiceAsync(
+            CreateClient("trial", ClientStatus.Active, PlanStage.Trial, null),
+            CreateClient("free", ClientStatus.Active, PlanStage.Free, null),
+            CreateClient("plus", ClientStatus.Active, PlanStage.Plus, today.AddDays(4)),
+            CreateClient("inactive", ClientStatus.Inactive, PlanStage.Free, null));
 
         var result = await service.PreviewAsync(new NotificationCampaignPreviewRequest(
             NotificationCampaignType.Promotion));
@@ -27,11 +30,12 @@ public sealed class NotificationCampaignsServiceTests
     [Fact]
     public async Task PreviewAsync_WithBillingUpcoming_CountsPaidClientsDueWithinSevenDays()
     {
-        var service = CreateService(
-            CreateClient("due@runbase.local", ClientStatus.Active, PlanStage.Plus, DateTimeOffset.UtcNow.AddDays(3)),
-            CreateClient("premium@runbase.local", ClientStatus.Active, PlanStage.Premium, DateTimeOffset.UtcNow.AddDays(7)),
-            CreateClient("later@runbase.local", ClientStatus.Active, PlanStage.Plus, DateTimeOffset.UtcNow.AddDays(10)),
-            CreateClient("free@runbase.local", ClientStatus.Active, PlanStage.Free, null));
+        var today = BillingCalendar.Today(DateTimeOffset.UtcNow);
+        var service = await CreateServiceAsync(
+            CreateClient("due", ClientStatus.Active, PlanStage.Plus, today.AddDays(3)),
+            CreateClient("premium", ClientStatus.Active, PlanStage.Premium, today.AddDays(7)),
+            CreateClient("later", ClientStatus.Active, PlanStage.Plus, today.AddDays(10)),
+            CreateClient("free", ClientStatus.Active, PlanStage.Free, null));
 
         var result = await service.PreviewAsync(new NotificationCampaignPreviewRequest(
             NotificationCampaignType.BillingUpcoming));
@@ -42,10 +46,11 @@ public sealed class NotificationCampaignsServiceTests
     [Fact]
     public async Task PreviewAsync_WithBillingOverdue_CountsPaidClientsWithPastBillingDate()
     {
-        var service = CreateService(
-            CreateClient("overdue@runbase.local", ClientStatus.Active, PlanStage.Plus, DateTimeOffset.UtcNow.AddDays(-2)),
-            CreateClient("future@runbase.local", ClientStatus.Active, PlanStage.Plus, DateTimeOffset.UtcNow.AddDays(2)),
-            CreateClient("suspended@runbase.local", ClientStatus.Suspended, PlanStage.Premium, DateTimeOffset.UtcNow.AddDays(-4)));
+        var today = BillingCalendar.Today(DateTimeOffset.UtcNow);
+        var service = await CreateServiceAsync(
+            CreateClient("overdue", ClientStatus.Active, PlanStage.Plus, today.AddDays(-2)),
+            CreateClient("future", ClientStatus.Active, PlanStage.Plus, today.AddDays(2)),
+            CreateClient("suspended", ClientStatus.Suspended, PlanStage.Premium, today.AddDays(-4)));
 
         var result = await service.PreviewAsync(new NotificationCampaignPreviewRequest(
             NotificationCampaignType.BillingOverdue));
@@ -56,10 +61,10 @@ public sealed class NotificationCampaignsServiceTests
     [Fact]
     public async Task CreateAsync_WithScheduledAt_PersistsScheduledCampaignWithAudienceEstimate()
     {
-        var campaignRepository = new FakeNotificationCampaignRepository();
-        var service = CreateService(
+        var campaignRepository = new InMemoryNotificationCampaignRepository();
+        var service = await CreateServiceAsync(
             campaignRepository,
-            CreateClient("free@runbase.local", ClientStatus.Active, PlanStage.Free, null));
+            CreateClient("free", ClientStatus.Active, PlanStage.Free, null));
         var scheduledAt = DateTimeOffset.UtcNow.AddDays(1);
 
         var result = await service.CreateAsync(new CreateNotificationCampaignRequest(
@@ -76,32 +81,61 @@ public sealed class NotificationCampaignsServiceTests
         Assert.Single(campaigns);
     }
 
-    private static NotificationCampaignsService CreateService(params Client[] clients)
+    [Fact]
+    public async Task CampaignResponses_UseSameAudienceForRequestedPlan()
     {
-        return CreateService(new FakeNotificationCampaignRepository(), clients);
+        var today = BillingCalendar.Today(DateTimeOffset.UtcNow);
+        var service = await CreateServiceAsync(
+            CreateClient("plus", ClientStatus.Active, PlanStage.Plus, today.AddDays(2)),
+            CreateClient("premium", ClientStatus.Active, PlanStage.Premium, today.AddDays(2)),
+            CreateClient("free-with-legacy-date", ClientStatus.Active, PlanStage.Free, today.AddDays(2)));
+
+        var preview = await service.PreviewAsync(new NotificationCampaignPreviewRequest(
+            NotificationCampaignType.BillingUpcoming, PlanStage.Plus));
+        var allPaid = await service.PreviewAsync(new NotificationCampaignPreviewRequest(
+            NotificationCampaignType.BillingUpcoming));
+        var created = await service.CreateAsync(new CreateNotificationCampaignRequest(
+            "Plus billing", NotificationCampaignType.BillingUpcoming, PlanStage.Plus));
+        var details = await service.GetByIdAsync(created.Value!.Id);
+        var listed = Assert.Single(await service.ListAsync());
+
+        Assert.Equal(2, allPaid.EstimatedAudienceCount);
+        Assert.Equal(1, preview.EstimatedAudienceCount);
+        Assert.Equal(preview.EstimatedAudienceCount, created.Value.EstimatedAudienceCount);
+        Assert.Equal(preview.EstimatedAudienceCount, details.Value!.EstimatedAudienceCount);
+        Assert.Equal(preview.EstimatedAudienceCount, listed.EstimatedAudienceCount);
     }
 
-    private static NotificationCampaignsService CreateService(
+    private static Task<NotificationCampaignsService> CreateServiceAsync(params Client[] clients)
+    {
+        return CreateServiceAsync(new InMemoryNotificationCampaignRepository(), clients);
+    }
+
+    private static async Task<NotificationCampaignsService> CreateServiceAsync(
         INotificationCampaignRepository campaigns,
         params Client[] clients)
     {
-        return new NotificationCampaignsService(
-            campaigns,
-            new FakeClientRepository(clients));
+        var repository = new InMemoryClientRepository(new WriteOnlyProtector());
+        foreach (var client in clients)
+        {
+            await repository.SaveAsync(client);
+        }
+
+        return new NotificationCampaignsService(campaigns, repository);
     }
 
     private static Client CreateClient(
-        string email,
+        string name,
         ClientStatus status,
         PlanStage planStage,
-        DateTimeOffset? nextBillingAt)
+        DateOnly? nextBillingAt)
     {
         var now = DateTimeOffset.UtcNow;
 
         return new Client(
             Guid.NewGuid(),
-            "Demo Client",
-            email,
+            name,
+            $"{name}@runbase.test",
             status,
             planStage,
             DataSource.Manual,
@@ -110,80 +144,13 @@ public sealed class NotificationCampaignsServiceTests
             now);
     }
 
-    private sealed class FakeClientRepository : IClientRepository
+    private sealed class WriteOnlyProtector : ISensitiveDataProtector
     {
-        private readonly Dictionary<Guid, Client> _clients;
+        public ProtectedSensitiveData Protect(string value) => new("fixture-ciphertext", "fixture-lookup");
 
-        public FakeClientRepository(IReadOnlyList<Client> clients)
-        {
-            _clients = clients.ToDictionary(client => client.Id);
-        }
+        public string Unprotect(string cipherText) =>
+            throw new InvalidOperationException("Audience counting must not decrypt client data.");
 
-        public Task<IReadOnlyList<Client>> ListAsync(CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult<IReadOnlyList<Client>>(_clients.Values.ToList());
-        }
-
-        public Task<Client?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
-        {
-            _clients.TryGetValue(id, out var client);
-
-            return Task.FromResult(client);
-        }
-
-        public Task<bool> EmailExistsAsync(
-            string email,
-            Guid? exceptClientId = null,
-            CancellationToken cancellationToken = default)
-        {
-            var exists = _clients.Values.Any(client =>
-                client.Id != exceptClientId &&
-                string.Equals(client.Email, email, StringComparison.OrdinalIgnoreCase));
-
-            return Task.FromResult(exists);
-        }
-
-        public Task SaveAsync(Client client, CancellationToken cancellationToken = default)
-        {
-            _clients[client.Id] = client;
-
-            return Task.CompletedTask;
-        }
-
-        public Task DeleteAsync(Client client, CancellationToken cancellationToken = default)
-        {
-            _clients.Remove(client.Id);
-
-            return Task.CompletedTask;
-        }
-    }
-
-    private sealed class FakeNotificationCampaignRepository : INotificationCampaignRepository
-    {
-        private readonly Dictionary<Guid, NotificationCampaign> _campaigns = new();
-
-        public Task<IReadOnlyList<NotificationCampaign>> ListAsync(
-            CancellationToken cancellationToken = default)
-        {
-            return Task.FromResult<IReadOnlyList<NotificationCampaign>>(_campaigns.Values.ToList());
-        }
-
-        public Task<NotificationCampaign?> GetByIdAsync(
-            Guid id,
-            CancellationToken cancellationToken = default)
-        {
-            _campaigns.TryGetValue(id, out var campaign);
-
-            return Task.FromResult(campaign);
-        }
-
-        public Task SaveAsync(
-            NotificationCampaign campaign,
-            CancellationToken cancellationToken = default)
-        {
-            _campaigns[campaign.Id] = campaign;
-
-            return Task.CompletedTask;
-        }
+        public string CreateLookupHash(string value) => "fixture-lookup";
     }
 }

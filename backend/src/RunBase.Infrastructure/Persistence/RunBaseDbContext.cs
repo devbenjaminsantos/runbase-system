@@ -128,6 +128,12 @@ public sealed class RunBaseDbContext : DbContext
             entity.HasKey(order => order.Id);
             entity.Property(order => order.ClientId).IsRequired();
             entity.HasIndex(order => order.ClientId);
+            entity.HasOne<ClientRecord>().WithMany().HasForeignKey(order => order.ClientId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<Plan>().WithMany().HasForeignKey(order => order.PlanId)
+                .OnDelete(DeleteBehavior.SetNull);
+            entity.Property(order => order.PlanName).HasMaxLength(120);
+            entity.Property(order => order.Revision).IsConcurrencyToken();
             entity.Property(order => order.PlanStage).HasConversion<string>().HasMaxLength(32).IsRequired();
             entity.Property(order => order.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
             entity.Property(order => order.FinalAmount).HasPrecision(18, 2).IsRequired();

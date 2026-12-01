@@ -58,7 +58,7 @@ public sealed class PostgreSqlPersistenceTests
             123.45m,
             BillingCycle.Monthly,
             true,
-            now.AddMonths(1),
+            DateOnly.FromDateTime(now.UtcDateTime).AddMonths(1),
             now,
             now));
         await context.SaveChangesAsync();

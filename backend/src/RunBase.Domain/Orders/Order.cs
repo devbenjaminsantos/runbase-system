@@ -11,9 +11,15 @@ public sealed class Order
         OrderStatus status,
         decimal finalAmount,
         DateTimeOffset createdAt,
-        DateTimeOffset updatedAt)
+        DateTimeOffset updatedAt,
+        Guid? planId = null,
+        string? planName = null,
+        Guid revision = default)
     {
-        EnsureFinalAmount(finalAmount);
+        if (finalAmount < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(finalAmount), "Order final amount cannot be negative.");
+        }
 
         Id = id;
         ClientId = clientId;
@@ -22,6 +28,9 @@ public sealed class Order
         FinalAmount = finalAmount;
         CreatedAt = createdAt;
         UpdatedAt = updatedAt;
+        PlanId = planId;
+        PlanName = planName;
+        Revision = revision;
     }
 
     public Guid Id { get; }
@@ -29,6 +38,12 @@ public sealed class Order
     public Guid ClientId { get; private set; }
 
     public PlanStage PlanStage { get; private set; }
+
+    public Guid? PlanId { get; private set; }
+
+    public string? PlanName { get; private set; }
+
+    public Guid Revision { get; private set; }
 
     public OrderStatus Status { get; private set; }
 
@@ -38,21 +53,34 @@ public sealed class Order
 
     public DateTimeOffset UpdatedAt { get; private set; }
 
+    public bool IsClosed => Status is OrderStatus.Completed or OrderStatus.Cancelled;
+
     public void Update(
         Guid clientId,
-        PlanStage planStage,
+        Plan plan,
         OrderStatus status,
         decimal finalAmount,
         DateTimeOffset updatedAt)
     {
+        if (IsClosed)
+        {
+            throw new InvalidOperationException("A closed order cannot be edited.");
+        }
+
         EnsureFinalAmount(finalAmount);
-        EnsureStatusTransition(status);
 
         ClientId = clientId;
-        PlanStage = planStage;
+        if (PlanId != plan.Id)
+        {
+            PlanId = plan.Id;
+            PlanStage = plan.Stage;
+            PlanName = plan.Name;
+        }
+
         Status = status;
         FinalAmount = finalAmount;
         UpdatedAt = updatedAt;
+        Revision = Guid.NewGuid();
     }
 
     public void ChangeStatus(
@@ -63,20 +91,20 @@ public sealed class Order
 
         Status = status;
         UpdatedAt = updatedAt;
+        Revision = Guid.NewGuid();
     }
 
     private static void EnsureFinalAmount(decimal finalAmount)
     {
-        if (finalAmount < 0)
+        if (!Money.IsValid(finalAmount))
         {
-            throw new ArgumentException("Order final amount cannot be negative.", nameof(finalAmount));
+            throw new ArgumentException("Order final amount must be within range and use whole cents.", nameof(finalAmount));
         }
     }
 
     private void EnsureStatusTransition(OrderStatus nextStatus)
     {
-        if (Status is OrderStatus.Completed or OrderStatus.Cancelled &&
-            nextStatus != Status)
+        if (IsClosed && nextStatus != Status)
         {
             throw new InvalidOperationException("Completed or cancelled orders cannot change status.");
         }

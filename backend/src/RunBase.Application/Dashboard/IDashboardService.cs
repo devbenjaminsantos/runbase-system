@@ -4,5 +4,6 @@ public interface IDashboardService
 {
     Task<DashboardResponse> GetAsync(
         DateTimeOffset now,
+        bool includeRecentOrders,
         CancellationToken cancellationToken = default);
 }

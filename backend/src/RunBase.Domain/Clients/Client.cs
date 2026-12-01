@@ -11,7 +11,7 @@ public sealed class Client
         ClientStatus status,
         PlanStage planStage,
         DataSource dataSource,
-        DateTimeOffset? nextBillingAt,
+        DateOnly? nextBillingAt,
         DateTimeOffset createdAt,
         DateTimeOffset updatedAt)
     {
@@ -40,7 +40,7 @@ public sealed class Client
 
     public DataSource DataSource { get; private set; }
 
-    public DateTimeOffset? NextBillingAt { get; private set; }
+    public DateOnly? NextBillingAt { get; private set; }
 
     public DateTimeOffset CreatedAt { get; }
 
@@ -51,7 +51,7 @@ public sealed class Client
         ClientStatus status,
         PlanStage planStage,
         DataSource dataSource,
-        DateTimeOffset? nextBillingAt,
+        DateOnly? nextBillingAt,
         DateTimeOffset updatedAt)
     {
         EnsureBillingDate(planStage, nextBillingAt);
@@ -66,7 +66,7 @@ public sealed class Client
 
     private static void EnsureBillingDate(
         PlanStage planStage,
-        DateTimeOffset? nextBillingAt)
+        DateOnly? nextBillingAt)
     {
         if (Plan.RequiresBillingDate(planStage) && nextBillingAt is null)
         {

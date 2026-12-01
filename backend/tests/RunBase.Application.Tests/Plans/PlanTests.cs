@@ -54,7 +54,7 @@ public sealed class PlanTests
     public void Constructor_AllowsPaidStagesWithBillingDate(PlanStage stage)
     {
         var now = DateTimeOffset.UtcNow;
-        var nextBillingAt = now.AddMonths(1);
+        var nextBillingAt = DateOnly.FromDateTime(now.UtcDateTime).AddMonths(1);
 
         var plan = new Plan(
             Guid.NewGuid(),
@@ -76,7 +76,7 @@ public sealed class PlanTests
     public void ChangeStage_UpdatesStageAndBillingDate()
     {
         var now = DateTimeOffset.UtcNow;
-        var nextBillingAt = now.AddMonths(1);
+        var nextBillingAt = DateOnly.FromDateTime(now.UtcDateTime).AddMonths(1);
         var plan = new Plan(
             Guid.NewGuid(),
             "Free",
@@ -110,7 +110,7 @@ public sealed class PlanTests
                 0,
                 BillingCycle.Monthly,
                 true,
-                now.AddMonths(1),
+                DateOnly.FromDateTime(now.UtcDateTime).AddMonths(1),
                 now,
                 now));
 

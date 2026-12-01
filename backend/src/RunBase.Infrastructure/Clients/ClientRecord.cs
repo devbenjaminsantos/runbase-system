@@ -20,7 +20,7 @@ public sealed class ClientRecord
 
     public DataSource DataSource { get; set; }
 
-    public DateTimeOffset? NextBillingAt { get; set; }
+    public DateOnly? NextBillingAt { get; set; }
 
     public DateTimeOffset CreatedAt { get; set; }
 

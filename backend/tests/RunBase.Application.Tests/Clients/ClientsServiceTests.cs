@@ -66,7 +66,7 @@ public sealed class ClientsServiceTests
     {
         var client = CreateClient("acme@demo.runbase.local");
         var service = CreateService(client);
-        var nextBillingAt = DateTimeOffset.UtcNow.AddMonths(1);
+        var nextBillingAt = DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(1);
 
         var result = await service.UpdateAsync(client.Id, new UpdateClientRequest(
             "Acme Premium",
@@ -102,7 +102,8 @@ public sealed class ClientsServiceTests
     {
         return new ClientsService(
             new FakeClientRepository(clients),
-            new SensitiveDataMasker());
+            new SensitiveDataMasker(),
+            new RunBase.Infrastructure.Orders.InMemoryOrderRepository());
     }
 
     private static Client CreateClient(string email)

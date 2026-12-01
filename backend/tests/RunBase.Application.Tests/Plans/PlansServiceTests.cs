@@ -62,7 +62,7 @@ public sealed class PlansServiceTests
     {
         var plan = CreatePlan(PlanStage.Free);
         var service = CreateService(plan);
-        var nextBillingAt = DateTimeOffset.UtcNow.AddMonths(1);
+        var nextBillingAt = DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(1);
 
         var result = await service.UpdateAsync(plan.Id, new UpdatePlanRequest(
             "Plus",

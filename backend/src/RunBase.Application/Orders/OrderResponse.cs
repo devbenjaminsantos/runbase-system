@@ -10,4 +10,6 @@ public sealed record OrderResponse(
     OrderStatus Status,
     decimal FinalAmount,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    Guid? PlanId,
+    string? PlanName);

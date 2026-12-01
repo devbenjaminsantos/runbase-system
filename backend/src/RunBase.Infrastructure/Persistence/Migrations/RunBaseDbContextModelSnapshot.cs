@@ -148,10 +148,21 @@ namespace RunBase.Infrastructure.Persistence.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)");
 
+                    b.Property<Guid?>("PlanId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("PlanName")
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
                     b.Property<string>("PlanStage")
                         .IsRequired()
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("Revision")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
 
                     b.Property<string>("Status")
                         .IsRequired()
@@ -164,6 +175,8 @@ namespace RunBase.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("ClientId");
+
+                    b.HasIndex("PlanId");
 
                     b.ToTable("orders", (string)null);
                 });
@@ -225,8 +238,8 @@ namespace RunBase.Infrastructure.Persistence.Migrations
                         .HasMaxLength(120)
                         .HasColumnType("character varying(120)");
 
-                    b.Property<DateTimeOffset?>("NextBillingAt")
-                        .HasColumnType("timestamp with time zone");
+                    b.Property<DateOnly?>("NextBillingAt")
+                        .HasColumnType("date");
 
                     b.Property<decimal>("Price")
                         .HasPrecision(18, 2)
@@ -272,10 +285,20 @@ namespace RunBase.Infrastructure.Persistence.Migrations
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");
 
+                    b.Property<string>("NormalizedEmail")
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasMaxLength(254)
+                        .HasColumnType("character varying(254)")
+                        .HasComputedColumnSql("upper(btrim(\"Email\"))", true);
+
                     b.Property<string>("Role")
                         .IsRequired()
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("SessionVersion")
+                        .HasColumnType("uuid");
 
                     b.Property<string>("Status")
                         .IsRequired()
@@ -285,20 +308,10 @@ namespace RunBase.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("NormalizedEmail")
-                        .IsRequired()
-                        .ValueGeneratedOnAddOrUpdate()
-                        .HasMaxLength(254)
-                        .HasColumnType("character varying(254)")
-                        .HasComputedColumnSql("upper(btrim(\"Email\"))", true);
-
                     b.HasKey("Id");
 
                     b.HasIndex("NormalizedEmail")
                         .IsUnique();
-
-                    b.Property<Guid>("SessionVersion")
-                        .HasColumnType("uuid");
 
                     b.ToTable("users", (string)null);
                 });
@@ -332,8 +345,8 @@ namespace RunBase.Infrastructure.Persistence.Migrations
                         .HasMaxLength(160)
                         .HasColumnType("character varying(160)");
 
-                    b.Property<DateTimeOffset?>("NextBillingAt")
-                        .HasColumnType("timestamp with time zone");
+                    b.Property<DateOnly?>("NextBillingAt")
+                        .HasColumnType("date");
 
                     b.Property<string>("PlanStage")
                         .IsRequired()
@@ -354,6 +367,20 @@ namespace RunBase.Infrastructure.Persistence.Migrations
                         .IsUnique();
 
                     b.ToTable("clients", (string)null);
+                });
+
+            modelBuilder.Entity("RunBase.Domain.Orders.Order", b =>
+                {
+                    b.HasOne("RunBase.Infrastructure.Clients.ClientRecord", null)
+                        .WithMany()
+                        .HasForeignKey("ClientId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("RunBase.Domain.Plans.Plan", null)
+                        .WithMany()
+                        .HasForeignKey("PlanId")
+                        .OnDelete(DeleteBehavior.SetNull);
                 });
 #pragma warning restore 612, 618
         }

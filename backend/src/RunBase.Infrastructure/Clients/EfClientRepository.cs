@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using RunBase.Application.Clients;
 using RunBase.Application.Security;
 using RunBase.Domain.Clients;
@@ -104,7 +105,19 @@ public sealed class EfClientRepository : IClientRepository
 
         _dbContext.Clients.Remove(record);
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException exception) when (
+            exception.InnerException is PostgresException
+            {
+                SqlState: PostgresErrorCodes.ForeignKeyViolation,
+                ConstraintName: "FK_orders_clients_ClientId"
+            })
+        {
+            throw new ClientHasOrdersException(exception);
+        }
     }
 
     private Client ToClient(ClientRecord record)
