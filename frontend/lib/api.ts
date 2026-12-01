@@ -206,11 +206,12 @@ function refreshSessionOnce(session: Session): Promise<void> {
   return promise;
 }
 
-function rotateSession(session: Session): Promise<void> {
+async function rotateSession(session: Session): Promise<void> {
   if (navigator.locks) {
-    return navigator.locks.request("runbase.session.refresh", () => refreshSession(session));
+    await navigator.locks.request("runbase.session.refresh", () => refreshSession(session));
+    return;
   }
-  return refreshSession(session);
+  await refreshSession(session);
 }
 
 async function refreshSession(session: Session): Promise<void> {
