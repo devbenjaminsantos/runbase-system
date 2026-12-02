@@ -41,6 +41,19 @@ type CatalogPlan = {
   price: number;
 };
 
+async function loadOrderCatalog(): Promise<CatalogPlan[]> {
+  try {
+    return await apiFetch<CatalogPlan[]>("/api/orders/catalog");
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 404) {
+      throw error;
+    }
+
+    const legacyPlans = await apiFetch<(CatalogPlan & { isActive: boolean })[]>("/api/plans");
+    return legacyPlans.filter((plan) => plan.isActive);
+  }
+}
+
 const orderStatuses = ["Pending", "Processing", "Completed", "Cancelled"] as const;
 const emptyOrders: OrderRow[] = [];
 
@@ -120,7 +133,7 @@ function OrdersTable({ canManageOrders }: { canManageOrders: boolean }) {
       const [ordersResult, clientsResult, catalogResult] = await Promise.all([
         apiFetch<OrderRow[]>("/api/orders"),
         apiFetch<ClientRow[]>("/api/clients"),
-        canManageOrders ? apiFetch<CatalogPlan[]>("/api/orders/catalog").catch(() => null) : null
+        canManageOrders ? loadOrderCatalog().catch(() => null) : null
       ]);
       setOrders(ordersResult);
       setClients(clientsResult);
@@ -143,9 +156,12 @@ function OrdersTable({ canManageOrders }: { canManageOrders: boolean }) {
 
   function openEditForm(order: OrderRow) {
     setEditingOrder(order);
+    const selectedPlan = catalog?.find((plan) =>
+      order.planId ? plan.id === order.planId : plan.stage === order.planStage
+    );
     setForm({
       clientId: order.clientId,
-      planId: catalog?.some((plan) => plan.id === order.planId) ? order.planId ?? "" : "",
+      planId: selectedPlan?.id ?? "",
       status: order.status,
       finalAmount: String(order.finalAmount)
     });
@@ -165,13 +181,20 @@ function OrdersTable({ canManageOrders }: { canManageOrders: boolean }) {
     if (isSaving || !canManageOrders) {
       return;
     }
+    const selectedPlan = catalog?.find((plan) => plan.id === form.planId);
+    if (!selectedPlan) {
+      setMessage("Select an active plan.");
+      return;
+    }
     setIsSaving(true);
     setMessage(null);
 
     try {
       const payload = {
         clientId: form.clientId,
-        planId: form.planId,
+        planId: selectedPlan.id,
+        // The previous API sends and accepts the stage until its catalog is deployed.
+        planStage: selectedPlan.stage,
         status: form.status,
         finalAmount: Number(form.finalAmount)
       };

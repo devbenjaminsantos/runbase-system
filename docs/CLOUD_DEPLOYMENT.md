@@ -58,8 +58,7 @@ runtime role table access and read access to `__EFMigrationsHistory` so it can v
 6. Publish the same commit on Vercel. Expose Vercel system environment variables and confirm that
    `/health` reports the tested commit. Open `/login`, verify an authenticated read and resume writes.
 
-The refresh-token migration is forward-only for session data. Its downgrade discards refresh sessions,
-so users would have to sign in again. Prefer a forward fix. If recovery requires the previous release,
+The refresh-token and account identity migrations support forward updates only. If recovery requires the previous release,
 restore its compatible database state and review the impact of writes since the recovery point before
 restoring traffic.
 

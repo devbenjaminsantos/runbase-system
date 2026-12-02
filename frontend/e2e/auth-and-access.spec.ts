@@ -241,6 +241,28 @@ test.describe.serial("authentication and role access", () => {
     await expect(statusSelect).toHaveValue("Processing");
   });
 
+  test("creates an order when the API only exposes the legacy plan catalog", async ({ page }) => {
+    await page.route(`${apiUrl}/api/orders/catalog`, (route) =>
+      route.request().method() === "GET"
+        ? route.fulfill({ status: 404, headers: { "access-control-allow-origin": "*" } })
+        : route.continue()
+    );
+    await setSession(page, adminSession);
+    await page.goto("/orders");
+
+    await page.getByRole("button", { name: "New order" }).click();
+    await page.getByLabel("Plan", { exact: true }).selectOption({ label: "Playwright Plus (Plus)" });
+    const createResponse = page.waitForResponse((response) =>
+      response.url() === `${apiUrl}/api/orders` && response.request().method() === "POST"
+    );
+    await page.getByRole("button", { name: "Save order" }).click();
+    const response = await createResponse;
+
+    expect(response.ok()).toBeTruthy();
+    expect(response.request().postDataJSON()).toMatchObject({ planId: expect.any(String), planStage: "Plus" });
+    await expect(page.getByRole("heading", { name: "New order" })).toHaveCount(0);
+  });
+
   test("refreshes an invalid access token without returning to login", async ({ page }) => {
     await setSession(page, {
       ...adminSession,
